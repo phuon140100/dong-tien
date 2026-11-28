@@ -16,6 +16,7 @@ const OUT_CATS = [
   { id: 'family', name: 'Gia đình, con cái', icon: '👨‍👩‍👧', flex: 0 },
   { id: 'gift', name: 'Hiếu hỉ, quà', icon: '🎁', flex: 0.2 },
   { id: 'debt', name: 'Trả nợ, trả góp', icon: '💳', flex: 0, fixed: true },
+  { id: 'misc', name: 'Chi lặt vặt', icon: '🪙', flex: 0.2 },
   { id: 'other', name: 'Chi khác', icon: '📦', flex: 0.25 }
 ];
 const IN_CATS = [
@@ -41,7 +42,7 @@ const GOLD_TYPES = { SJL1L10: 'Vàng miếng SJC', SJ9999: 'Nhẫn trơn SJC', P
 
 // ====================== LƯU TRỮ ======================
 // Mỗi lần sửa app: tăng số này (và CACHE trong sw.js) để chủ app biết điện thoại đã nhận bản mới.
-const APP_VERSION = '10', APP_DATE = '29/11/2026';
+const APP_VERSION = '11', APP_DATE = '29/11/2026';
 const KEY = 'dongtien.v1';
 const blank = () => ({ version: 1, opening: 0, hasOpening: false, anchor: null, tx: [], savings: [], plans: [], goalKinds: { cash: true, bank: true, gold: false, other: true }, recurring: [], budgets: {}, goals: [], lastBackup: null, demo: false });
 
@@ -378,7 +379,7 @@ function buildAlerts() {
     else add('warn', '🧮', `Phần thu nhập tháng này đã dùng hết (tính cả khoản cố định và mục tiêu). Hãy hạn chế chi thêm.`);
   } else if (S.tx.length) add('info', '💼', 'Tháng này chưa ghi khoản thu nào. Nhận lương thì nhớ nhập vào nhé.');
 
-  if (S.tx.length && !S.tx.some(t => t.date >= dateKey(new Date(Date.now() - 3 * 864e5)))) add('info', '📝', 'Đã vài ngày chưa ghi chi tiêu. Ghi đều thì số liệu mới đúng.');
+  if (S.tx.length && !S.tx.some(t => t.date >= dateKey(new Date(Date.now() - 3 * 864e5)))) add('info', '📝', 'Đã vài ngày chưa ghi chi tiêu. Bấm <b>Đối chiếu số dư</b> để cập nhật nhanh.');
   if (!S.demo && S.tx.length >= 10 && (!S.lastBackup || (Date.now() - new Date(S.lastBackup)) / 864e5 > 30))
     add('info', '💾', 'Hơn 30 ngày chưa sao lưu. Vào <b>Cài đặt → Sao lưu</b>.');
   const order = { bad: 0, warn: 1, good: 2, info: 3 };
@@ -414,6 +415,7 @@ const GLYPHS = {
   cap: ['#007aff', '<path d="m2 9 10-5 10 5-10 5zM6 11.500V16c3.500 3 8.500 3 12 0v-4.500M22 9v6"/>'],
   buoy: ['#ff3b30', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.500"/><path d="m5.600 5.600 3.900 3.900M14.500 14.500l3.900 3.900M18.400 5.600l-3.900 3.900M9.500 14.500l-3.900 3.900"/>'],
   target: ['#34c759', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>'],
+  misc: ['#00a8a0', '<circle cx="9" cy="9" r="5.500"/><path d="M14.500 8.700a5.500 5.500 0 1 1-5.800 5.800"/>'],
   sv_cash: ['#34c759', '<rect x="2.500" y="6" width="19" height="12" rx="2.500"/><circle cx="12" cy="12" r="2.800"/><path d="M6 12h.01M18 12h.01"/>'],
   sv_bank: ['#007aff', '<path d="M3 9.500 12 4l9 5.500zM5.500 10v7M10 10v7M14 10v7M18.500 10v7M3 20h18"/>'],
   sv_gold: ['#d99a00', '<path d="M8.500 6h7l1.500 5H7zM3.500 13h7l1.500 5H2zM13.500 13h7l1.500 5H12z"/>'],
@@ -690,13 +692,14 @@ function renderHome() {
       <button data-act="setBalance"><span>Đang sử dụng <em>Sửa</em></span><b class="${bal < 0 ? 'bad' : ''}">${money(bal)}</b></button>
       <button data-act="goSave"><span>Tích góp <em>›</em></span><b>${money(saved)}</b></button>
     </div>
-    ${missingGoldPrice() ? '<div class="since">Chưa lấy được giá vàng nên chưa tính phần vàng.</div>' : ''}
-    ${S.anchor ? `<div class="since">Chốt lúc ${S.anchor.time} ngày ${dmy(S.anchor.date)}: ${money(S.anchor.amount)}</div>` : ''}</section>`;
+    ${missingGoldPrice() ? '<div class="since">Chưa lấy được giá vàng nên chưa tính phần vàng.</div>' : ''}</section>`;
   if (!S.hasOpening && !S.tx.length && !S.savings.length) {
     return h + `<section class="card"><h3>Bắt đầu trong 1 phút</h3>
       <p class="muted">Nhập số tiền bạn đang có, sau đó ghi thu chi hằng ngày bằng nút <b>+</b>.</p>
       <div class="row"><button class="btn primary" data-act="setBalance">Nhập số tiền đang có</button><button class="btn" data-act="demo">Xem dữ liệu mẫu</button></div></section>`;
   }
+
+  h += `<div class="quickbar">${presetChips()}${S.hasOpening ? '<button class="link" data-act="reconcile">Đối chiếu số dư</button>' : ''}</div>`;
 
   const due = pendingRecurring(thisMonth()), duePlans = pendingPlans(thisMonth());
   if (due.length || duePlans.length) {
@@ -830,7 +833,7 @@ function renderGoals() {
 function renderSettings() {
   const budgetTotal = sum(Object.values(S.budgets), v => v);
   return `<section class="card"><h3>Giao diện</h3>${segmented('theme', 'theme', [['auto', 'Tự động'], ['light', 'Sáng'], ['dark', 'Tối']], themeChoice())}</section>
-  <section class="card"><div class="item flat"><div class="main"><div class="s">Tiền đang sử dụng</div><div class="t">${money(balanceNow())}</div></div><button class="btn sm" data-act="setBalance">Điều chỉnh</button></div></section>
+  <section class="card"><div class="item flat"><div class="main"><div class="s">Tiền đang sử dụng</div><div class="t">${money(balanceNow())}</div>${S.anchor ? `<div class="s">Chốt ${S.anchor.time} ${dmy(S.anchor.date)}</div>` : ''}</div><button class="btn sm" data-act="setBalance">Điều chỉnh</button></div></section>
   <section class="card"><details data-keep="rec"><summary>Khoản cố định hằng tháng <span>${S.recurring.length}</span></summary><p class="muted small">Lương, tiền nhà, trả góp… Mỗi tháng app nhắc, bạn bấm 1 lần để ghi.</p>
     ${S.recurring.map(r => { const c = catOf(r.type, r.cat); return `<div class="item">${tile(c.id)}<div class="main"><div class="t">${esc(r.note) || c.name}</div><div class="s">Ngày ${r.day} · ${r.type === 'in' ? '+' : '−'}${money(r.amount)}</div></div><button class="btn sm" data-act="editRec" data-id="${r.id}">Sửa</button></div>`; }).join('')}
     <button class="btn block" data-act="addRec">+ Thêm khoản cố định</button></details></section>
@@ -1026,6 +1029,144 @@ function goalModal(g) {
     icon = b.dataset.icon;
     $('#mf').querySelectorAll('[data-icon]').forEach(x => x.classList.toggle('on', x === b));
   });
+}
+
+// ====================== GHI NHANH ======================
+const DEFAULT_PRESETS = [
+  { cat: 'coffee', amount: 25000, note: 'Cà phê' },
+  { cat: 'food', amount: 35000, note: 'Ăn sáng' },
+  { cat: 'move', amount: 60000, note: 'Đổ xăng' }
+];
+const RECONCILE_NOTE = 'Đối chiếu số dư';
+// Món quen = cùng loại, cùng số tiền, cùng ghi chú đã ghi từ 2 lần trong 60 ngày gần đây.
+function presets() {
+  const since = dateKey(new Date(Date.now() - 60 * 864e5)), found = new Map();
+  for (const t of S.tx) {
+    if (t.type !== 'out' || t.recurId || t.date < since || t.note === RECONCILE_NOTE) continue;
+    const key = [t.cat, t.amount, t.note].join('|');
+    const p = found.get(key) || { cat: t.cat, amount: t.amount, note: t.note, n: 0, last: '' };
+    p.n++; if (t.date > p.last) p.last = t.date;
+    found.set(key, p);
+  }
+  // mỗi món (loại + ghi chú) chỉ một nút, lấy số tiền hay dùng nhất
+  const mine = [...found.values()].filter(p => p.n >= 2).sort((a, b) => b.n - a.n || b.last.localeCompare(a.last))
+    .filter((p, i, all) => all.findIndex(q => q.cat === p.cat && q.note === p.note) === i).slice(0, 5);
+  // chưa đủ thói quen thì bù bằng vài món phổ biến
+  for (const d of DEFAULT_PRESETS) if (mine.length < 3 && !mine.some(p => p.cat === d.cat)) mine.push(d);
+  return mine;
+}
+const presetChips = () => `<div class="presets">${presets().map(p => `<button type="button" data-act="preset" data-preset="${esc(JSON.stringify([p.cat, p.amount, p.note]))}">${tile(catOf('out', p.cat).id)}<b>${esc(p.note) || catOf('out', p.cat).name}</b><span>${short(p.amount)}</span></button>`).join('')}</div>`;
+
+function addQuick(type, cat, amount, note = '') {
+  const t = { id: uid(), type, cat, amount, date: today(), time: timeOf(new Date()), note, recurId: null, included: false };
+  S.tx.push(t);
+  curMonth = thisMonth();
+  commit();
+  undoToast(`Đã ghi ${note || catOf(type, cat).name} ${type === 'in' ? '+' : '−'}${money(amount)}`, () => {
+    S.tx = S.tx.filter(x => x.id !== t.id); commit('Đã hoàn tác');
+  });
+}
+const addPreset = el => {
+  const [cat, amount, note] = JSON.parse(el.dataset.preset);
+  closeModal();
+  addQuick('out', cat, amount, note);
+};
+function undoToast(msg, undo) {
+  const box = $('#toast');
+  box.textContent = msg;
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = 'Hoàn tác';
+  b.onclick = () => { box.hidden = true; undo(); };
+  box.appendChild(b); box.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { box.hidden = true; }, 6000);
+}
+
+// Bàn phím ghi nhanh: gõ theo NGHÌN đồng (35 = 35.000), chạm biểu tượng là lưu.
+let quickKeys = null;
+function quickSheet() {
+  let type = 'out', digits = '', allCats = false;
+  clearTimeout(closeTimer); modalBg.classList.remove('closing');
+  const catsByUse = () => {
+    const list = type === 'in' ? IN_CATS : OUT_CATS, n = {};
+    for (const t of S.tx) if (t.type === type && t.note !== RECONCILE_NOTE) n[t.cat] = (n[t.cat] || 0) + 1;
+    return [...list].sort((a, b) => (n[b.id] || 0) - (n[a.id] || 0));
+  };
+  const amount = () => Number(digits || 0) * 1000;
+  modal.innerHTML = `<div id="quick">
+    <div class="seg"><button type="button" data-q="type" data-v="out">Chi tiêu</button><button type="button" data-q="type" data-v="in">Tiền vào</button></div>
+    <div class="q-amount" id="qAmount" aria-live="polite"></div>
+    <div id="qPresets">${presetChips()}</div>
+    <div class="q-cats" id="qCats"></div>
+    <div class="keypad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '000', '0', '⌫'].map(k => `<button type="button" data-q="key" data-v="${k}">${k}</button>`).join('')}</div>
+    <button type="button" class="link q-full" data-q="full">Chọn ngày, ghi chú</button></div>`;
+  modalBg.hidden = false;
+  const box = $('#quick');
+  const paintAmount = () => {
+    const el = $('#qAmount');
+    el.textContent = money(amount());
+    el.classList.toggle('zero', !digits);
+  };
+  const paintType = () => {
+    box.querySelectorAll('[data-q=type]').forEach(b => b.classList.toggle('on', b.dataset.v === type));
+    const list = catsByUse(), shown = allCats || list.length <= 10 ? list : list.slice(0, 9);
+    $('#qCats').innerHTML = shown.map(c => `<button type="button" data-q="cat" data-v="${c.id}">${tile(c.id)}<span>${c.name}</span></button>`).join('') +
+      (shown.length < list.length ? `<button type="button" data-q="more">${tile('other')}<span>Xem thêm</span></button>` : '');
+    $('#qPresets').hidden = type !== 'out';
+  };
+  const press = k => {
+    if (k === '⌫') digits = digits.slice(0, -1);
+    else if ((digits + k).length <= 9) digits = (digits + k).replace(/^0+/, '');
+    paintAmount();
+  };
+  quickKeys = press;
+  box.onclick = e => {
+    const p = e.target.closest('[data-preset]');
+    if (p) return addPreset(p);
+    const b = e.target.closest('[data-q]');
+    if (!b) return;
+    const { q, v } = b.dataset;
+    if (q === 'type') { type = v; allCats = false; paintType(); }
+    else if (q === 'more') { allCats = true; paintType(); }
+    else if (q === 'key') press(v);
+    else if (q === 'full') {
+      txModal(null, type);
+      if (amount()) $('#mf').elements.amount.value = NF.format(amount());
+    } else if (q === 'cat') {
+      if (!amount()) return toast('Hãy gõ số tiền trước');
+      closeModal();
+      addQuick(type, v, amount());
+    }
+  };
+  paintType(); paintAmount();
+}
+document.addEventListener('keydown', e => {
+  if (!quickKeys || modalBg.hidden || !$('#quick')) return;
+  if (/^\d$/.test(e.key)) quickKeys(e.key);
+  else if (e.key === 'Backspace') quickKeys('⌫');
+});
+
+// Đối chiếu: nhập số tiền thực còn, phần chênh lệch tự ghi thành một khoản.
+function reconcileModal() {
+  const now = balanceNow();
+  openModal('Đối chiếu số dư',
+    `<p class="small muted">App đang tính: <b>${money(now)}</b></p>` +
+    amountField('Thực tế bạn còn', 0) + '<div class="note info" id="diffNote" hidden></div>',
+    f => {
+      const v = readAmount(f, 'amount', true); if (v === null) return false;
+      const diff = now - v;
+      if (!diff) { toast('Số dư đã khớp'); return; }
+      if (diff > 0) addQuick('out', 'misc', diff, RECONCILE_NOTE);
+      else addQuick('in', 'otherin', -diff, RECONCILE_NOTE);
+    });
+  const f = $('#mf');
+  f.elements.amount.addEventListener('input', () => {
+    const v = parseMoney(f.elements.amount.value), box = $('#diffNote');
+    box.hidden = Number.isNaN(v) || !f.elements.amount.value;
+    if (box.hidden) return;
+    const diff = now - v;
+    box.textContent = !diff ? 'Khớp, không cần ghi gì.' : diff > 0 ? `Sẽ ghi "Chi lặt vặt" ${money(diff)}.` : `Bạn có nhiều hơn ${money(-diff)}, sẽ ghi thành tiền vào.`;
+  });
+  f.elements.amount.focus();
 }
 
 // ====================== HỘP TÍCH GÓP ======================
@@ -1243,6 +1384,8 @@ const actions = {
   addGoal: () => goalModal(null),
   editGoal: el => goalModal(S.goals.find(g => g.id === el.dataset.id)),
   goSave: () => goTab('save'),
+  preset: addPreset,
+  reconcile: reconcileModal,
   addSaving: el => savingModal(null, el.dataset.v, 'cash'),
   editSaving: el => { const e = S.savings.find(x => x.id === el.dataset.id); if (e) savingModal(e); },
   addPlan: () => planModal(null),
@@ -1305,7 +1448,7 @@ function goTab(name) {
 for (const el of [document.querySelector('.tabbar'), document.querySelector('.topbar')]) {
   el.addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b) goTab(b.dataset.tab); });
 }
-$('#fab').addEventListener('click', () => (tab === 'save' ? savingModal(null, 'from') : txModal(null, 'out')));
+$('#fab').addEventListener('click', () => (tab === 'save' ? savingModal(null, 'from') : quickSheet()));
 modalBg.addEventListener('click', e => { if (e.target === modalBg) closeModal(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 // Mở lại app sau nhiều ngày: cập nhật ngày/tháng hiện tại.
