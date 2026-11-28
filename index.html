@@ -20,10 +20,13 @@ document.documentElement.dataset.theme=c==='dark'||(c==='auto'&&matchMedia('(pre
 <body>
 <header class="topbar">
   <h1 id="pageTitle">Tổng quan</h1>
+  <div class="tools">
   <button id="themeBtn" type="button">
     <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.500A8.500 8.500 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500z"/></svg>
     <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.200"/><path d="M12 2v2.500M12 19.500V22M2 12h2.500M19.500 12H22M4.900 4.900l1.800 1.800M17.300 17.300l1.800 1.800M19.100 4.900l-1.800 1.800M6.700 17.300l-1.800 1.800"/></svg>
   </button>
+  <button id="gearBtn" type="button" data-tab="settings" aria-label="Cài đặt"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.200"/><path d="M12 2.500v2.700M12 18.800v2.700M2.500 12h2.700M18.800 12h2.700M5.300 5.300l1.900 1.900M16.800 16.800l1.900 1.900M18.700 5.300l-1.900 1.900M7.200 16.800l-1.900 1.900"/><circle cx="12" cy="12" r="7"/></svg></button>
+  </div>
 </header>
 
 <main id="view"></main>
@@ -32,8 +35,8 @@ document.documentElement.dataset.theme=c==='dark'||(c==='auto'&&matchMedia('(pre
   <button data-tab="home" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11M10 20V4M16 20v-7M22 20H2"/></svg>Tổng quan</button>
   <button data-tab="tx"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>Thu chi</button>
   <button class="fab" id="fab" aria-label="Thêm giao dịch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button data-tab="save"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 6 0 0 1 14-3.500l2.500-.500v4l1.500 1v3l-2.500.500a8 6 0 0 1-2 2V20h-3v-1.500h-4V20H7v-2.500A6 6 0 0 1 4 13zM15.500 11h.01M9 7.500c1.500-1 4-1 5.500 0"/></svg>Tích góp</button>
   <button data-tab="goals"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12h.01"/></svg>Mục tiêu</button>
-  <button data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Cài đặt</button>
 </nav>
 
 <div class="modal-bg" id="modalBg" hidden>

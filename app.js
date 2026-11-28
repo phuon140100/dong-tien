@@ -33,11 +33,17 @@ const catOf = (type, id) => {
 };
 const GOAL_ICONS = ['🏍️', '🚗', '📱', '💻', '🏠', '✈️', '💍', '🎓', '🛟', '🎯'];
 
+// ====================== LOẠI TÍCH GÓP ======================
+const SAVE_KINDS = { cash: 'Tiền mặt', bank: 'Gửi ngân hàng', gold: 'Vàng', other: 'Khác' };
+const MONEY_KINDS = ['cash', 'bank', 'other'];
+// mã loại vàng của nguồn giá vang.today (giá tính theo 1 cây = 10 chỉ)
+const GOLD_TYPES = { SJL1L10: 'Vàng miếng SJC', SJ9999: 'Nhẫn trơn SJC', PQHN24NTT: 'PNJ 24K', DOJINHTV: 'DOJI nữ trang', BT9999NTT: 'Bảo Tín 9999' };
+
 // ====================== LƯU TRỮ ======================
 // Mỗi lần sửa app: tăng số này (và CACHE trong sw.js) để chủ app biết điện thoại đã nhận bản mới.
-const APP_VERSION = '8', APP_DATE = '28/11/2026';
+const APP_VERSION = '9', APP_DATE = '29/11/2026';
 const KEY = 'dongtien.v1';
-const blank = () => ({ version: 1, opening: 0, hasOpening: false, anchor: null, tx: [], recurring: [], budgets: {}, goals: [], lastBackup: null, demo: false });
+const blank = () => ({ version: 1, opening: 0, hasOpening: false, anchor: null, tx: [], savings: [], plans: [], goalKinds: { cash: true, bank: true, gold: false, other: true }, recurring: [], budgets: {}, goals: [], lastBackup: null, demo: false });
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const num = v => (Number.isFinite(+v) ? Math.round(+v) : 0);
@@ -60,6 +66,17 @@ function normalize(d) {
     id: safeId(r.id), type: r.type === 'in' ? 'in' : 'out', amount: num(r.amount), cat: String(r.cat || ''),
     day: Math.min(31, Math.max(1, num(r.day) || 1)), note: String(r.note || '').slice(0, 100)
   }));
+  s.savings = (Array.isArray(d.savings) ? d.savings : []).filter(e => e && isDate(e.date) && SAVE_KINDS[e.kind] &&
+    (e.kind === 'gold' ? +e.qty > 0 && GOLD_TYPES[e.gold] : num(e.amount) > 0)).map(e => ({
+    id: safeId(e.id), kind: e.kind, dir: e.dir === 'out' ? 'out' : 'in',
+    amount: e.kind === 'gold' ? 0 : num(e.amount), qty: e.kind === 'gold' ? Math.round(+e.qty * 1000) / 1000 : 0, gold: e.kind === 'gold' ? e.gold : '',
+    paid: Math.max(0, num(e.paid)), date: e.date, time: isTime(e.time) ? e.time : '', included: !!e.included,
+    note: String(e.note || '').slice(0, 200), planId: e.planId ? safeId(e.planId) : null
+  }));
+  s.plans = (Array.isArray(d.plans) ? d.plans : []).filter(p => p && num(p.amount) > 0 && MONEY_KINDS.includes(p.kind)).map(p => ({
+    id: safeId(p.id), kind: p.kind, amount: num(p.amount), day: Math.min(31, Math.max(1, num(p.day) || 1))
+  }));
+  for (const k in s.goalKinds) if (d.goalKinds && typeof d.goalKinds[k] === 'boolean') s.goalKinds[k] = d.goalKinds[k];
   for (const c of OUT_CATS) if (d.budgets && num(d.budgets[c.id]) > 0) s.budgets[c.id] = num(d.budgets[c.id]);
   s.goals = (Array.isArray(d.goals) ? d.goals : []).filter(g => g && num(g.target) > 0).map(g => ({
     id: safeId(g.id), name: String(g.name || 'Mục tiêu').slice(0, 60), icon: GOAL_ICONS.includes(g.icon) ? g.icon : '🎯',
@@ -72,6 +89,7 @@ function normalize(d) {
   s.demo = !!d.demo;
   s.anchor = d.anchor && isDate(d.anchor.date) && Number.isFinite(+d.anchor.amount) ? { date: d.anchor.date, time: isTime(d.anchor.time) ? d.anchor.time : '', amount: num(d.anchor.amount) } : null;
   migrate(s);
+  migrateDeposits(s);
   return recompute(s);
 }
 
@@ -93,13 +111,26 @@ function migrate(s) {
   s.anchor = { date: dateKey(at), time: timeOf(at), amount: s.opening };
   s.tx.forEach(t => { if (t.date === s.anchor.date) t.included = true; });
 }
+// Số đã "cất" ở mục tiêu (bản cũ) chuyển sang Tích góp, không mất.
+function migrateDeposits(s) {
+  for (const g of s.goals) {
+    const total = g.deposits.reduce((a, x) => a + x.amount, 0);
+    if (total > 0) s.savings.push({ id: uid(), kind: 'cash', dir: 'in', amount: total, qty: 0, gold: '', paid: total, date: dateKey(new Date()), time: timeOf(new Date()), included: false, note: 'Chuyển từ mục tiêu ' + g.name, planId: null });
+    g.deposits = [];
+  }
+}
+// Mọi thứ làm thay đổi "tiền đang sử dụng": thu, chi, và tiền chuyển qua lại với Tích góp.
+function ledger(s) {
+  return s.tx.map(t => ({ date: t.date, time: t.time, included: t.included, delta: t.type === 'in' ? t.amount : -t.amount }))
+    .concat(s.savings.filter(e => e.paid > 0).map(e => ({ date: e.date, time: e.time, included: e.included, delta: e.dir === 'in' ? -e.paid : e.paid })));
+}
 function recompute(s) {
-  if (s.anchor) s.opening = s.anchor.amount - s.tx.reduce((a, t) => (covered(t, s) ? a + (t.type === 'in' ? t.amount : -t.amount) : a), 0);
+  if (s.anchor) s.opening = s.anchor.amount - ledger(s).reduce((a, e) => (covered(e, s) ? a + e.delta : a), 0);
   return s;
 }
 function setAnchor(amount) {
   const date = today();
-  S.tx.forEach(t => { t.included = t.date === date; });
+  S.tx.concat(S.savings).forEach(t => { t.included = t.date === date; });
   S.anchor = { date, time: timeOf(new Date()), amount };
   S.hasOpening = true;
   recompute(S);
@@ -164,10 +195,15 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const sum = (arr, f = x => x.amount) => arr.reduce((a, x) => a + f(x), 0);
 
 // ====================== TÍNH TOÁN ======================
+let GOLD = { at: 0, date: '', time: '', prices: {} };
 let S = load();
+GOLD = loadGold();
 
 const signed = t => (t.type === 'in' ? t.amount : -t.amount);
-const balanceNow = () => S.opening + sum(S.tx.filter(t => t.date <= today()), signed);
+const delta = e => e.delta;
+const balanceNow = () => S.opening + sum(ledger(S).filter(e => e.date <= today()), delta);
+// tiền chuyển từ "đang sử dụng" sang Tích góp trong khoảng ngày (âm = rút về)
+const movedToSavings = (start, end) => sum(S.savings.filter(e => e.paid > 0 && e.date >= start && e.date <= end), e => (e.dir === 'in' ? e.paid : -e.paid));
 const txOfMonth = (mk, maxDay = 31) => S.tx.filter(t => t.date.startsWith(mk) && +t.date.slice(8) <= maxDay);
 
 function monthStat(mk, maxDay = 31) {
@@ -176,13 +212,41 @@ function monthStat(mk, maxDay = 31) {
   const expense = sum(list.filter(t => t.type === 'out'));
   const byCat = {};
   for (const t of list) if (t.type === 'out') { const id = catOf('out', t.cat).id; byCat[id] = (byCat[id] || 0) + t.amount; }
-  const opening = S.opening + sum(S.tx.filter(t => t.date < mk + '-01'), signed);
-  return { mk, list, income, expense, net: income - expense, opening, closing: opening + income - expense, byCat };
+  const opening = S.opening + sum(ledger(S).filter(e => e.date < mk + '-01'), delta);
+  const moved = movedToSavings(mk + '-01', mk + '-31');
+  return { mk, list, income, expense, net: income - expense, moved, opening, closing: opening + income - expense - moved, byCat };
 }
-const firstMonth = () => S.tx.reduce((m, t) => (t.date.slice(0, 7) < m ? t.date.slice(0, 7) : m), thisMonth());
+const firstMonth = () => S.tx.concat(S.savings).reduce((m, t) => (t.date.slice(0, 7) < m ? t.date.slice(0, 7) : m), thisMonth());
 
-const goalSaved = g => sum(g.deposits);
-const reserved = () => sum(S.goals.filter(g => !g.done), goalSaved);
+
+// ---------------- Tích góp ----------------
+const sgn = e => (e.dir === 'in' ? 1 : -1);
+const upToToday = () => S.savings.filter(e => e.date <= today());
+const moneyHeld = (kind, list = upToToday()) => sum(list.filter(e => e.kind === kind), e => sgn(e) * e.amount);
+const goldHeld = (code, list = upToToday()) => Math.round(sum(list.filter(e => e.kind === 'gold' && e.gold === code), e => sgn(e) * e.qty) * 1000) / 1000;
+// giá 1 chỉ; null khi chưa lấy được giá
+const goldPrice = (code, side = 'buy') => (GOLD.prices[code] ? GOLD.prices[code][side] / 10 : null);
+const goldValue = list => sum(Object.keys(GOLD_TYPES), c => Math.round(goldHeld(c, list) * (goldPrice(c) || 0)));
+const kindValue = (kind, list = upToToday()) => (kind === 'gold' ? goldValue(list) : moneyHeld(kind, list));
+const savingsTotal = (list = upToToday()) => sum(Object.keys(SAVE_KINDS), k => kindValue(k, list));
+const goalPool = (list = upToToday()) => Math.max(0, sum(Object.keys(SAVE_KINDS).filter(k => S.goalKinds[k]), k => kindValue(k, list)));
+const missingGoldPrice = () => Object.keys(GOLD_TYPES).some(c => goldHeld(c) > 0 && goldPrice(c) === null);
+const pendingPlans = mk => S.plans.filter(p => !S.savings.some(e => e.planId === p.id && e.date.startsWith(mk)));
+const sortedGoals = () => S.goals.filter(g => !g.done).sort((a, b) => a.priority - b.priority || a.deadline.localeCompare(b.deadline));
+// Chia tiền tích góp cho mục tiêu: đủ mục tiêu ưu tiên cao rồi mới sang mục tiêu sau.
+function allocate(pool) {
+  const map = {};
+  for (const g of sortedGoals()) { map[g.id] = Math.min(g.target, pool); pool -= map[g.id]; }
+  return map;
+}
+const goalSaved = g => (g.done ? g.target : allocate(goalPool())[g.id] || 0);
+const qtyText = q => {
+  const f = x => String(Math.round(x * 1000) / 1000).replace('.', ',');
+  if (q < 10) return f(q) + ' chỉ';
+  const cay = Math.floor(q / 10), chi = Math.round((q - cay * 10) * 1000) / 1000;
+  return cay + ' cây' + (chi ? ' ' + f(chi) + ' chỉ' : '');
+};
+
 
 // Dự báo chi cả tháng: khoản cố định giữ nguyên, khoản còn lại tính theo trung bình ngày.
 function projectExpense(mk) {
@@ -236,14 +300,15 @@ function capacity() {
 function buildPlan() {
   const now = thisMonth();
   const cap = capacity();
-  const goals = S.goals.filter(g => !g.done).map(g => {
-    const saved = goalSaved(g), remain = Math.max(0, g.target - saved);
-    const thisDep = sum(g.deposits.filter(d => d.date.startsWith(now)));
+  const nowMap = allocate(goalPool()), beforeMap = allocate(goalPool(S.savings.filter(e => e.date < now + '-01')));
+  const goals = sortedGoals().map(g => {
+    const saved = nowMap[g.id] || 0, remain = Math.max(0, g.target - saved);
+    const thisDep = saved - (beforeMap[g.id] || 0);
     const left = monthDiff(now, g.deadline) + 1;
     const monthsLeft = Math.max(1, left);
     const need = Math.ceil((remain + Math.max(0, thisDep)) / monthsLeft / 1000) * 1000;
     return { g, saved, remain, thisDep, monthsLeft, overdue: left < 1 && remain > 0, need: remain ? need : 0 };
-  }).sort((a, b) => a.g.priority - b.g.priority || a.g.deadline.localeCompare(b.g.deadline));
+  });
 
   const totalNeed = sum(goals, x => x.need);
   const gap = Math.max(0, totalNeed - Math.max(0, cap.free));
@@ -279,7 +344,6 @@ function buildAlerts() {
   const add = (level, icon, text) => out.push({ level, icon, text });
   const bal = balanceNow();
   if (bal < 0) add('bad', '🚨', `Số dư đang âm <b>${money(bal)}</b>. Hãy kiểm tra lại số tiền ban đầu hoặc khoản thu chưa ghi.`);
-  if (reserved() > bal && reserved() > 0) add('bad', '🚨', `Tiền để dành cho mục tiêu (${money(reserved())}) đang lớn hơn số tiền bạn thực có.`);
 
   if (st.income > 0 && st.expense > st.income) add('bad', '🚨', `Tháng này đã chi <b>vượt thu ${money(st.expense - st.income)}</b>.`);
   else if (st.income > 0) {
@@ -306,10 +370,10 @@ function buildAlerts() {
 
   const plan = buildPlan();
   const dueGoals = sum(plan.goals, x => Math.max(0, x.alloc - x.thisDep));
-  if (dueGoals > 0) add('info', '🎯', `Tháng này còn cần cất <b>${money(dueGoals)}</b> cho mục tiêu tiết kiệm.`);
+  if (dueGoals > 0) add('info', '🎯', `Tháng này nên bỏ thêm <b>${money(dueGoals)}</b> vào Tích góp cho mục tiêu.`);
   plan.goals.filter(x => x.overdue).forEach(x => add('warn', x.g.icon, `Mục tiêu <b>${esc(x.g.name)}</b> đã quá hạn, còn thiếu ${money(x.remain)}.`));
   if (st.income > 0) {
-    const free = st.income - st.expense - dueGoals - sum(pendingRecurring(mk).filter(r => r.type === 'out'));
+    const free = st.income - st.expense - Math.max(0, st.moved) - dueGoals - sum(pendingRecurring(mk).filter(r => r.type === 'out'));
     if (free > 0) add('info', '🧮', `Từ nay đến cuối tháng nên chi tối đa <b>${money(free / left)}/ngày</b> (còn ${left} ngày).`);
     else add('warn', '🧮', `Phần thu nhập tháng này đã dùng hết (tính cả khoản cố định và mục tiêu). Hãy hạn chế chi thêm.`);
   } else if (S.tx.length) add('info', '💼', 'Tháng này chưa ghi khoản thu nào. Nhận lương thì nhớ nhập vào nhé.');
@@ -350,6 +414,10 @@ const GLYPHS = {
   cap: ['#007aff', '<path d="m2 9 10-5 10 5-10 5zM6 11.500V16c3.500 3 8.500 3 12 0v-4.500M22 9v6"/>'],
   buoy: ['#ff3b30', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.500"/><path d="m5.600 5.600 3.900 3.900M14.500 14.500l3.900 3.900M18.400 5.600l-3.900 3.900M9.500 14.500l-3.900 3.900"/>'],
   target: ['#34c759', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>'],
+  sv_cash: ['#34c759', '<rect x="2.500" y="6" width="19" height="12" rx="2.500"/><circle cx="12" cy="12" r="2.800"/><path d="M6 12h.01M18 12h.01"/>'],
+  sv_bank: ['#007aff', '<path d="M3 9.500 12 4l9 5.500zM5.500 10v7M10 10v7M14 10v7M18.500 10v7M3 20h18"/>'],
+  sv_gold: ['#d99a00', '<path d="M8.500 6h7l1.500 5H7zM3.500 13h7l1.500 5H2zM13.500 13h7l1.500 5H12z"/>'],
+  sv_other: ['#af52de', '<path d="M5 8h14v11H5zM3.500 5h17v3h-17zM10 12h4"/>'],
   list: ['#8e8e93', '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>']
 };
 // Dữ liệu mục tiêu vẫn lưu mã cũ, ở đây chỉ đổi sang hình vẽ.
@@ -459,8 +527,9 @@ function rangeStat(start, end) {
   const expense = sum(list.filter(t => t.type === 'out'));
   const byCat = {};
   for (const t of list) if (t.type === 'out') { const id = catOf('out', t.cat).id; byCat[id] = (byCat[id] || 0) + t.amount; }
-  const opening = S.opening + sum(S.tx.filter(t => t.date < start), signed);
-  return { start, end, income, expense, net: income - expense, opening, closing: opening + income - expense, byCat };
+  const opening = S.opening + sum(ledger(S).filter(e => e.date < start), delta);
+  const moved = movedToSavings(start, end);
+  return { start, end, income, expense, net: income - expense, moved, opening, closing: opening + income - expense - moved, byCat };
 }
 // Kỳ trước để so sánh. Nếu kỳ đang xem chưa kết thúc thì chỉ so cùng số ngày đã qua.
 function previousStat(range) {
@@ -483,7 +552,7 @@ function previousStat(range) {
 // ====================== BIỂU ĐỒ DÒNG TIỀN ======================
 // Một biểu đồ, chung trục thời gian: phần trên là số dư, phần dưới là tiền vào (lên) và tiền ra (xuống).
 function flowData(range) {
-  const first = S.tx.reduce((m, t) => (t.date < m ? t.date : m), today());
+  const first = S.tx.concat(S.savings).reduce((m, t) => (t.date < m ? t.date : m), today());
   const now = today();
   return range.buckets.map(b => {
     const st = rangeStat(b.start, b.end);
@@ -556,6 +625,13 @@ function txItem(t) {
     <div class="amt ${t.type === 'in' ? 'in' : ''}">${t.type === 'in' ? '+' : '−'}${NF.format(t.amount)}</div></div>`;
 }
 
+// tiền đi/về giữa "đang sử dụng" và Tích góp (không tính là thu hay chi)
+function moveItem(e) {
+  return `<div class="item tap" data-act="editSaving" data-id="${e.id}">${tile('sv_' + e.kind)}
+    <div class="main"><div class="t">${e.dir === 'in' ? 'Bỏ vào tích góp' : 'Rút từ tích góp'}</div><div class="s">${[SAVE_KINDS[e.kind], esc(e.note), S.anchor && e.date === S.anchor.date && covered(e) ? 'đã tính trong số dư' : ''].filter(Boolean).join(' · ')}</div></div>
+    <div class="amt muted">${e.dir === 'in' ? '−' : '+'}${NF.format(e.paid)}</div></div>`;
+}
+
 function flowCard() {
   const range = getRange(period, anchor);
   const data = flowData(range);
@@ -575,7 +651,8 @@ function flowCard() {
   h += kpis(['Thu', money(st.income), '', 'in'], ['Chi', money(st.expense), '', 'out'], [st.net >= 0 ? 'Dư' : 'Thiếu', money(st.net), st.net < 0 ? 'bad' : '']);
   h += flowChart(data, sel, animating);
   h += `<div class="readout"><b>${d.long}</b><span><i class="in"></i>Thu ${money(d.income)}</span><span><i class="out"></i>Chi ${money(d.expense)}</span><span><i class="bal"></i>${d.balance === null ? 'chưa có số liệu' : 'Còn ' + money(d.balance)}</span></div>`;
-  h += `<div class="carry"><div><span>Đầu kỳ</span><b>${money(st.opening)}</b></div><em>→</em><div><span>${current || range.start > now || period === 'all' ? 'Còn lại (tạm tính)' : 'Chốt còn lại'}</span><b>${money(st.closing)}</b></div></div>`;
+  h += `<div class="carry"><div><span>Đang dùng đầu kỳ</span><b>${money(st.opening)}</b></div><em>→</em><div><span>${current || range.start > now || period === 'all' ? 'Còn lại (tạm tính)' : 'Chốt còn lại'}</span><b>${money(st.closing)}</b></div></div>`;
+  if (st.moved) h += `<div class="between small saved"><span>${st.moved > 0 ? 'Đã bỏ vào tích góp trong kỳ' : 'Đã rút từ tích góp trong kỳ'}</span><b>${money(Math.abs(st.moved))}</b></div>`;
   if (prev && prev.expense > 0) {
     const diff = st.expense - prev.expense;
     h += `<div class="note ${diff > 0 ? 'warn' : 'good'}">${diff === 0 ? 'Chi bằng' : `Chi <b>${diff > 0 ? 'nhiều hơn' : 'ít hơn'} ${money(Math.abs(diff))}</b> (${Math.round(Math.abs(diff) / prev.expense * 100)}%) so với`} ${prev.partial ? 'cùng kỳ ' : ''}${PREV_NAME[period]}.</div>`;
@@ -604,25 +681,30 @@ function categoryCard(range, st, prev) {
 }
 
 function renderHome() {
-  const bal = balanceNow(), res = reserved();
+  const bal = balanceNow(), saved = savingsTotal();
   let h = '';
   if (S.demo) h += `<div class="demo"><span>Đang xem <b>dữ liệu mẫu</b></span><button class="btn sm" data-act="clearDemo">Bắt đầu thật</button></div>`;
-  h += `<section class="balance"><div class="lbl">Số tiền đang có <button class="link" data-act="setBalance">Sửa</button></div>
-    <div class="big" id="balance">${money(bal)}</div>
-    <div class="sub"><span>Có thể chi <b>${money(bal - res)}</b></span><span>Để dành <b>${money(res)}</b></span></div>${S.anchor ? `<div class="since">Chốt lúc ${S.anchor.time} ngày ${dmy(S.anchor.date)}: ${money(S.anchor.amount)}</div>` : ''}</section>`;
-  if (!S.hasOpening && !S.tx.length) {
+  h += `<section class="balance"><div class="lbl">Tổng tiền</div>
+    <div class="big" id="balance">${money(bal + saved)}</div>
+    <div class="wallets">
+      <button data-act="setBalance"><span>Đang sử dụng <em>Sửa</em></span><b class="${bal < 0 ? 'bad' : ''}">${money(bal)}</b></button>
+      <button data-act="goSave"><span>Tích góp <em>›</em></span><b>${money(saved)}</b></button>
+    </div>
+    ${missingGoldPrice() ? '<div class="since">Chưa lấy được giá vàng nên chưa tính phần vàng.</div>' : ''}
+    ${S.anchor ? `<div class="since">Chốt lúc ${S.anchor.time} ngày ${dmy(S.anchor.date)}: ${money(S.anchor.amount)}</div>` : ''}</section>`;
+  if (!S.hasOpening && !S.tx.length && !S.savings.length) {
     return h + `<section class="card"><h3>Bắt đầu trong 1 phút</h3>
       <p class="muted">Nhập số tiền bạn đang có, sau đó ghi thu chi hằng ngày bằng nút <b>+</b>.</p>
       <div class="row"><button class="btn primary" data-act="setBalance">Nhập số tiền đang có</button><button class="btn" data-act="demo">Xem dữ liệu mẫu</button></div></section>`;
   }
 
-  const due = pendingRecurring(thisMonth());
-  if (due.length) {
+  const due = pendingRecurring(thisMonth()), duePlans = pendingPlans(thisMonth());
+  if (due.length || duePlans.length) {
     h += `<section class="card"><div class="head"><h3>Chờ ghi tháng này</h3></div>` + due.map(r => {
       const c = catOf(r.type, r.cat);
       return `<div class="item">${tile(c.id)}<div class="main"><div class="t">${esc(r.note) || c.name}</div><div class="s">Ngày ${r.day} · ${r.type === 'in' ? '+' : '−'}${money(r.amount)}</div></div>
         <button class="btn sm" data-act="applyRec" data-id="${r.id}">${r.type === 'in' ? 'Đã nhận' : 'Đã trả'}</button></div>`;
-    }).join('') + '</section>';
+    }).join('') + duePlans.map(p => `<div class="item">${tile('sv_' + p.kind)}<div class="main"><div class="t">Góp ${SAVE_KINDS[p.kind].toLowerCase()}</div><div class="s">Ngày ${p.day} · ${money(p.amount)}</div></div><button class="btn sm" data-act="applySave" data-id="${p.id}">Đã góp</button></div>`).join('') + '</section>';
   }
 
   h += flowCard();
@@ -642,12 +724,48 @@ function renderTx() {
   h += `<section class="card">${kpis(['Thu', money(st.income), '', 'in'], ['Chi', money(st.expense), '', 'out'], ['Còn lại', money(st.closing)])}</section>`;
   if (S.anchor && curMonth <= S.anchor.date.slice(0, 7)) h += `<div class="note info gap">Số dư chốt lúc ${S.anchor.time} ngày ${dmy(S.anchor.date)}. Khoản trước lúc đó chỉ để thống kê.</div>`;
   h += segmented('filter', 'filter', [['all', 'Tất cả'], ['in', 'Tiền vào'], ['out', 'Chi tiêu']], txFilter);
-  const list = st.list.filter(t => txFilter === 'all' || t.type === txFilter).sort((a, b) => b.date.localeCompare(a.date));
+  const moves = txFilter === 'all' ? S.savings.filter(e => e.paid > 0 && e.date.startsWith(curMonth)) : [];
+  const list = st.list.filter(t => txFilter === 'all' || t.type === txFilter).concat(moves).sort((a, b) => b.date.localeCompare(a.date));
   if (!list.length) return h + empty('list', 'Chưa có giao dịch. Bấm nút + để ghi.');
   for (const d of [...new Set(list.map(t => t.date))]) {
     const items = list.filter(t => t.date === d);
-    const net = sum(items, signed);
-    h += `<div class="dayhdr"><span>${dayLabel(d)}</span><span>${net > 0 ? '+' : ''}${money(net)}</span></div><section class="card list">${items.map(txItem).join('')}</section>`;
+    const net = sum(items, t => (t.kind ? (t.dir === 'in' ? -t.paid : t.paid) : signed(t)));
+    h += `<div class="dayhdr"><span>${dayLabel(d)}</span><span>${net > 0 ? '+' : ''}${money(net)}</span></div><section class="card list">${items.map(t => (t.kind ? moveItem(t) : txItem(t))).join('')}</section>`;
+  }
+  return h;
+}
+
+function renderSave() {
+  const list = upToToday(), total = savingsTotal(list);
+  let h = `<section class="balance"><div class="lbl">Tổng tích góp</div><div class="big">${money(total)}</div>
+    <div class="sub"><span>Dùng cho mục tiêu <b>${money(goalPool(list))}</b></span></div></section>
+    <div class="row triple"><button class="btn primary" data-act="addSaving" data-v="from">Bỏ vào</button><button class="btn" data-act="addSaving" data-v="have">Có sẵn</button><button class="btn" data-act="addSaving" data-v="out">Rút ra</button></div>`;
+  if (!S.savings.length) h += empty('sv_gold', '<b>Bỏ vào</b>: lấy từ tiền đang sử dụng. <b>Có sẵn</b>: vàng, tiền bạn đã giữ từ trước hoặc được tặng.');
+  const kinds = Object.keys(SAVE_KINDS).filter(k => S.savings.some(e => e.kind === k));
+  if (kinds.length) {
+    h += '<section class="card"><div class="head"><h3>Đang có</h3><span>Dùng cho mục tiêu</span></div>' + kinds.map(k => {
+      const held = k === 'gold' ? qtyText(sum(Object.keys(GOLD_TYPES), c => goldHeld(c))) + ' · ' : '';
+      return `<div class="item">${tile('sv_' + k)}<div class="main"><div class="t">${SAVE_KINDS[k]}</div><div class="s">${held}${money(kindValue(k))}</div></div>
+        <input type="checkbox" class="switch" data-goalkind="${k}" aria-label="Dùng ${SAVE_KINDS[k]} cho mục tiêu" ${S.goalKinds[k] ? 'checked' : ''}></div>`;
+    }).join('') + '</section>';
+  }
+  const golds = Object.keys(GOLD_TYPES).filter(c => goldHeld(c) > 0);
+  if (golds.length) {
+    h += '<section class="card"><div class="head"><h3>Vàng</h3><button class="link" data-act="refreshGold">Cập nhật giá</button></div>' + golds.map(c => {
+      const q = goldHeld(c), p = goldPrice(c);
+      return `<div class="item"><div class="main"><div class="t">${GOLD_TYPES[c]}</div><div class="s">${qtyText(q)}${p ? ' × ' + short(p) + '/chỉ' : ''}</div></div><div class="amt">${p ? money(q * p) : 'chưa có giá'}</div></div>`;
+    }).join('') + `<p class="muted small">${GOLD.date ? `Giá mua vào, nguồn vang.today, cập nhật ${GOLD.time} ngày ${dmy(GOLD.date)}.` : 'Cần có mạng để lấy giá lần đầu.'}</p></section>`;
+  }
+  h += `<section class="card"><div class="head"><h3>Góp hằng tháng</h3><button class="link" data-act="addPlan">+ Thêm</button></div>` +
+    (S.plans.length ? S.plans.map(p => `<div class="item">${tile('sv_' + p.kind)}<div class="main"><div class="t">${SAVE_KINDS[p.kind]}</div><div class="s">Ngày ${p.day} · ${money(p.amount)}</div></div><button class="btn sm" data-act="editPlan" data-id="${p.id}">Sửa</button></div>`).join('')
+      : '<p class="muted small">Đặt số tiền góp mỗi tháng, đến tháng app nhắc và bạn bấm một lần để ghi.</p>') + '</section>';
+  if (S.savings.length) {
+    const hist = [...S.savings].sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+    h += `<section class="card"><details data-keep="hist"><summary>Lịch sử <span>${hist.length}</span></summary>${hist.slice(0, 50).map(e => {
+      const what = e.kind === 'gold' ? qtyText(e.qty) : money(e.amount);
+      const how = e.dir === 'out' ? 'Rút ra' : e.paid ? 'Bỏ vào' : 'Có sẵn';
+      return `<div class="item tap" data-act="editSaving" data-id="${e.id}">${tile('sv_' + e.kind)}<div class="main"><div class="t">${how} · ${e.kind === 'gold' ? GOLD_TYPES[e.gold] : SAVE_KINDS[e.kind]}</div><div class="s">${dmy(e.date)}${e.note ? ' · ' + esc(e.note) : ''}</div></div><div class="amt ${e.dir === 'in' ? 'in' : ''}">${e.dir === 'in' ? '+' : '−'}${what}</div></div>`;
+    }).join('')}</details></section>`;
   }
   return h;
 }
@@ -656,7 +774,7 @@ function renderGoals() {
   const plan = buildPlan();
   let h = `<div class="head page"><h3>Mục tiêu tiết kiệm</h3><button class="btn sm primary" data-act="addGoal">+ Thêm</button></div>`;
   const done = S.goals.filter(g => g.done);
-  if (!plan.goals.length) h += empty('target', 'Đặt mục tiêu mua xe, điện thoại, quỹ dự phòng… App sẽ tính mỗi tháng cần cất bao nhiêu.');
+  if (!plan.goals.length) h += empty('target', 'Đặt mục tiêu mua xe, điện thoại, quỹ dự phòng… Tiền trong Tích góp tự chia cho mục tiêu theo mức ưu tiên.');
 
   for (const x of plan.goals) {
     const g = x.g, pct = Math.min(100, Math.round(x.saved / g.target * 100));
@@ -665,7 +783,7 @@ function renderGoals() {
       <div class="progress"><div style="width:${pct}%"></div></div>
       <div class="between small"><span><b>${money(x.saved)}</b> / ${money(g.target)}</span><b>${pct}%</b></div>`;
     if (x.remain > 0) {
-      h += `<div class="carry"><div><span>Cần cất mỗi tháng</span><b>${money(x.need)}</b></div><div><span>Tháng này đã cất</span><b>${money(x.thisDep)}</b></div></div>`;
+      h += `<div class="carry"><div><span>Cần góp mỗi tháng</span><b>${money(x.need)}</b></div><div><span>Tháng này đã góp</span><b>${money(x.thisDep)}</b></div></div>`;
       if (x.status === 'bad') {
         h += `<div class="note bad">${x.etaMonths
           ? `Hiện chỉ dành được <b>${money(x.alloc)}/tháng</b>, dự kiến đạt ${monthName(addMonths(thisMonth(), x.etaMonths - 1)).toLowerCase()}.`
@@ -678,9 +796,9 @@ function renderGoals() {
         const mk = addMonths(thisMonth(), i);
         rows += `<tr><td>${+mk.slice(5)}/${mk.slice(0, 4)}</td><td>${short(put)}</td><td>${short(acc)}</td><td>${Math.round(acc / g.target * 100)}%</td></tr>`;
       }
-      h += `<details data-keep="plan-${g.id}"><summary>Kế hoạch từng tháng</summary><table class="tbl"><tr><th>Tháng</th><th>Cất thêm</th><th>Tích lũy</th><th>Đạt</th></tr>${rows}</table></details>`;
+      h += `<details data-keep="plan-${g.id}"><summary>Kế hoạch từng tháng</summary><table class="tbl"><tr><th>Tháng</th><th>Góp thêm</th><th>Tích lũy</th><th>Đạt</th></tr>${rows}</table></details>`;
     }
-    h += `<div class="row"><button class="btn sm primary" data-act="deposit" data-id="${g.id}">Cất / rút tiền</button><button class="btn sm" data-act="editGoal" data-id="${g.id}">Sửa</button>${x.remain === 0 ? `<button class="btn sm" data-act="finishGoal" data-id="${g.id}">Đã mua xong</button>` : ''}</div></section>`;
+    h += `<div class="row"><button class="btn sm" data-act="editGoal" data-id="${g.id}">Sửa</button>${x.remain === 0 ? `<button class="btn sm" data-act="finishGoal" data-id="${g.id}">Đã mua xong</button>` : ''}</div></section>`;
   }
 
   if (plan.goals.some(x => x.remain > 0)) {
@@ -690,7 +808,7 @@ function renderGoals() {
     else {
       h += kpis(['Thu TB/tháng', money(c.income)], ['Chi TB/tháng', money(c.expense)], ['Đang dư', money(c.free), c.free < 0 ? 'bad' : '']);
       const steps = [];
-      steps.push(`Nhận lương, cất trước <b>${money(sum(plan.goals, x => x.alloc))}</b>: ${plan.goals.filter(x => x.alloc > 0).map(x => `${esc(x.g.name)} ${money(x.alloc)}`).join(', ') || 'chưa có khoản dư'}.`);
+      steps.push(`Nhận lương, bỏ vào Tích góp trước <b>${money(sum(plan.goals, x => x.alloc))}</b>: ${plan.goals.filter(x => x.alloc > 0).map(x => `${esc(x.g.name)} ${money(x.alloc)}`).join(', ') || 'chưa có khoản dư'}.`);
       if (!plan.gap) steps.push(`Đủ cho tất cả mục tiêu, giữ nguyên cách chi. Còn thừa ${money(plan.spare)}/tháng.`);
       else if (plan.cuts.length) steps.push(`Đang thiếu <b>${money(plan.gap)}/tháng</b>. Đặt trần:<ul>${plan.cuts.map(k => `<li>${k.cat.name}: ${money(k.avg)} → <b>${money(k.limit)}</b></li>`).join('')}</ul>`);
       if (plan.shortfall) steps.push(`Vẫn thiếu <b>${money(plan.shortfall)}/tháng</b>: lùi hạn mục tiêu ưu tiên thấp hoặc tăng thu.`);
@@ -709,7 +827,7 @@ function renderGoals() {
 function renderSettings() {
   const budgetTotal = sum(Object.values(S.budgets), v => v);
   return `<section class="card"><h3>Giao diện</h3>${segmented('theme', 'theme', [['auto', 'Tự động'], ['light', 'Sáng'], ['dark', 'Tối']], themeChoice())}</section>
-  <section class="card"><div class="item flat"><div class="main"><div class="s">Số tiền đang có</div><div class="t">${money(balanceNow())}</div></div><button class="btn sm" data-act="setBalance">Điều chỉnh</button></div></section>
+  <section class="card"><div class="item flat"><div class="main"><div class="s">Tiền đang sử dụng</div><div class="t">${money(balanceNow())}</div></div><button class="btn sm" data-act="setBalance">Điều chỉnh</button></div></section>
   <section class="card"><details data-keep="rec"><summary>Khoản cố định hằng tháng <span>${S.recurring.length}</span></summary><p class="muted small">Lương, tiền nhà, trả góp… Mỗi tháng app nhắc, bạn bấm 1 lần để ghi.</p>
     ${S.recurring.map(r => { const c = catOf(r.type, r.cat); return `<div class="item">${tile(c.id)}<div class="main"><div class="t">${esc(r.note) || c.name}</div><div class="s">Ngày ${r.day} · ${r.type === 'in' ? '+' : '−'}${money(r.amount)}</div></div><button class="btn sm" data-act="editRec" data-id="${r.id}">Sửa</button></div>`; }).join('')}
     <button class="btn block" data-act="addRec">+ Thêm khoản cố định</button></details></section>
@@ -723,7 +841,7 @@ function renderSettings() {
   <section class="card"><div class="between"><h3>Phiên bản</h3><b id="appVersion">${APP_VERSION}</b></div><p class="muted small">Cập nhật ngày ${APP_DATE}. App tự cập nhật khi mở lúc có mạng.</p><button class="btn" data-act="update">Kiểm tra cập nhật</button></section>`;
 }
 
-const TITLES = { home: 'Tổng quan', tx: 'Thu chi', goals: 'Mục tiêu', settings: 'Cài đặt' };
+const TITLES = { home: 'Tổng quan', tx: 'Thu chi', save: 'Tích góp', goals: 'Mục tiêu', settings: 'Cài đặt' };
 let shownTab = null, animating = false;
 function render() {
   animating = animateNext; animateNext = false;
@@ -731,14 +849,14 @@ function render() {
   const open = shownTab === tab ? [...view.querySelectorAll('details[open][data-keep]')].map(d => d.dataset.keep) : [];
   shownTab = tab;
   $('#pageTitle').textContent = TITLES[tab];
-  view.innerHTML = { home: renderHome, tx: renderTx, goals: renderGoals, settings: renderSettings }[tab]();
+  view.innerHTML = { home: renderHome, tx: renderTx, save: renderSave, goals: renderGoals, settings: renderSettings }[tab]();
   open.forEach(k => { const d = view.querySelector(`details[data-keep="${k}"]`); if (d) d.open = true; });
-  document.querySelectorAll('.tabbar [data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   view.classList.remove('enter');
   if (animating) {
     void view.offsetWidth; // khởi động lại hiệu ứng
     view.classList.add('enter');
-    if (tab === 'home') countUp(view.querySelector('#balance'), balanceNow());
+    if (tab === 'home') countUp(view.querySelector('#balance'), balanceNow() + savingsTotal());
   } else { cancelAnimationFrame(countFrame); clearTimeout(countTimer); }
 }
 function commit(msg) { save(); render(); if (msg) toast(msg); }
@@ -837,8 +955,7 @@ function txModal(t, type = 'out') {
   let get;
   openModal(isNew ? 'Thêm giao dịch' : 'Sửa giao dịch',
     typeSeg + amountField('Số tiền', v.amount) + field('Danh mục', '<div class="chips"></div>') +
-    `<div class="when">${field('Ngày', `<input type="date" name="date" value="${v.date}">`)}${field('Giờ', `<input type="time" name="time" value="${v.time || ''}">`)}</div>` + field('Ghi chú', `<input name="note" maxlength="200" value="${esc(v.note)}" placeholder="Không bắt buộc">`) +
-    `<div class="note info" id="pastNote" hidden></div>`,
+    `<div class="when">${field('Ngày', `<input type="date" name="date" value="${v.date}">`)}${field('Giờ', `<input type="time" name="time" value="${v.time || ''}">`)}</div>` + field('Ghi chú', `<input name="note" maxlength="200" value="${esc(v.note)}" placeholder="Không bắt buộc">`),
     f => {
       const amount = readAmount(f); if (amount === null) return false;
       const date = f.elements.date.value;
@@ -853,21 +970,6 @@ function txModal(t, type = 'out') {
     },
     isNew ? null : () => { S.tx = S.tx.filter(x => x.id !== t.id); commit('Đã xóa'); });
   get = typeAndCat($('#mf'), v.type, v.cat);
-  const mf = $('#mf');
-  const paintAnchor = () => {
-    const a = S.anchor, date = mf.elements.date.value, time = mf.elements.time.value;
-    const show = !!a && !!date && date <= a.date;
-    $('#pastNote').hidden = !show;
-    if (!show) return;
-    const same = !isNew && !!t.included && t.date === date && (t.time || '') === time;
-    const when = `${a.time ? a.time + ' ' : ''}${dmy(a.date)}`;
-    $('#pastNote').textContent = covered({ date, time, included: same })
-      ? `Trước lúc chốt số dư (${when}): chỉ ghi để thống kê, số tiền đang có không đổi.`
-      : `Sau lúc chốt số dư (${when}): sẽ tính vào số tiền đang có. Nếu đã phát sinh trước đó, hãy chỉnh lại giờ.`;
-  };
-  mf.elements.date.addEventListener('input', paintAnchor);
-  mf.elements.time.addEventListener('input', paintAnchor);
-  paintAnchor();
   if (isNew) $('#mf').elements.amount.focus();
 }
 
@@ -902,7 +1004,6 @@ function goalModal(g) {
     field('Bạn muốn gì?', `<input name="name" maxlength="60" value="${esc(v.name)}" placeholder="VD: Mua xe máy, điện thoại mới">`) +
     field('Biểu tượng', `<div class="chips" style="grid-template-columns:repeat(5,1fr)">${GOAL_ICONS.map(i => `<button type="button" class="chip ${i === icon ? 'on' : ''}" data-icon="${i}" aria-label="${GOAL_GLYPH[i]}">${goalTile(i)}</button>`).join('')}</div>`) +
     amountField('Số tiền dự kiến', v.target, 'target') +
-    (g ? '' : amountField('Đã để dành sẵn (nếu có)', 0, 'start')) +
     field('Muốn đạt vào tháng', `<input type="month" name="deadline" value="${v.deadline}" min="${g ? '' : thisMonth()}">`) +
     field('Mức ưu tiên', `<select name="priority">${[[1, 'Cao'], [2, 'Vừa'], [3, 'Thấp']].map(([n, l]) => `<option value="${n}" ${n === v.priority ? 'selected' : ''}>${l}</option>`).join('')}</select>`),
     f => {
@@ -913,13 +1014,7 @@ function goalModal(g) {
       if (!/^\d{4}-\d{2}$/.test(deadline)) { toast('Hãy chọn tháng muốn đạt'); return false; }
       const data = { name, icon, target, deadline, priority: +f.elements.priority.value };
       if (g) Object.assign(g, data, { done: g.done && target <= goalSaved(g) });
-      else {
-        const start = f.elements.start.value ? readAmount(f, 'start', true) : 0;
-        if (start === null) return false;
-        // Tiền có sẵn ghi vào ngày cuối tháng trước để không tính là đã cất trong tháng này.
-        const [y, m] = thisMonth().split('-').map(Number);
-        S.goals.push({ id: uid(), done: false, deposits: start ? [{ date: dateKey(new Date(y, m - 1, 0)), amount: start }] : [], ...data });
-      }
+      else S.goals.push({ id: uid(), done: false, deposits: [], ...data });
       commit('Đã lưu mục tiêu');
     },
     g ? () => { S.goals = S.goals.filter(x => x.id !== g.id); commit('Đã xóa'); } : null);
@@ -930,26 +1025,120 @@ function goalModal(g) {
   });
 }
 
-function depositModal(g) {
-  const x = buildPlan().goals.find(p => p.g.id === g.id);
-  const suggest = x ? Math.max(0, Math.min(x.alloc - x.thisDep, x.remain)) : 0;
-  let mode = 'put';
-  openModal(esc(g.name),
-    `<p class="small muted">Đã để dành ${money(goalSaved(g))}. Tiền này vẫn thuộc số dư của bạn, chỉ được đánh dấu riêng.</p>
-     <div class="field"><div class="seg"><button type="button" class="on" data-mode="put">Cất thêm</button><button type="button" data-mode="take">Rút ra</button></div></div>` + amountField('Số tiền', suggest),
+// ====================== HỘP TÍCH GÓP ======================
+const parseQty = s => { const v = String(s || '').trim().replace(',', '.'); return /^\d+(\.\d{1,3})?$/.test(v) ? +v : NaN; };
+function savingModal(e, mode = 'from', kind = 'cash') {
+  const isNew = !e;
+  if (e) { kind = e.kind; mode = e.dir === 'out' ? 'out' : e.paid ? 'from' : 'have'; }
+  const v = e || { amount: 0, qty: 0, gold: 'SJL1L10', paid: 0, date: today(), time: timeOf(new Date()), note: '' };
+  // số vàng nhập theo cây nếu chẵn từ 1 cây trở lên
+  const unit0 = v.qty >= 10 ? 10 : 1;
+  const others = () => S.savings.filter(x => x !== e && x.date <= today());
+  let paidTouched = !isNew;
+  openModal(isNew ? 'Tích góp' : 'Sửa khoản tích góp',
+    `<div class="field"><div class="seg">${[['from', 'Bỏ vào'], ['have', 'Có sẵn'], ['out', 'Rút ra']].map(([m, l]) => `<button type="button" data-mode="${m}">${l}</button>`).join('')}</div><div class="hint" id="modeHint"></div></div>
+     <div class="field"><div class="chips">${Object.entries(SAVE_KINDS).map(([k, l]) => `<button type="button" class="chip" data-kind="${k}">${tile('sv_' + k)}${l}</button>`).join('')}</div></div>
+     <div id="moneyBox">${amountField('Số tiền', v.amount)}</div>
+     <div id="goldBox">` +
+    field('Loại vàng', `<select name="gold">${Object.entries(GOLD_TYPES).map(([c, l]) => `<option value="${c}" ${c === v.gold ? 'selected' : ''}>${l}</option>`).join('')}</select>`) +
+    `<div class="when">${field('Số lượng', `<input name="qty" inputmode="decimal" autocomplete="off" placeholder="0" value="${v.qty ? String(v.qty / unit0).replace('.', ',') : ''}">`)}${field('Đơn vị', `<select name="unit"><option value="1" ${unit0 === 1 ? 'selected' : ''}>chỉ</option><option value="10" ${unit0 === 10 ? 'selected' : ''}>cây</option></select>`)}</div>
+     <div class="hint gold-est" id="goldEst"></div><div id="paidBox">${amountField('Số tiền', v.paid, 'paid')}</div></div>` +
+    `<div class="when">${field('Ngày', `<input type="date" name="date" value="${v.date}">`)}${field('Giờ', `<input type="time" name="time" value="${v.time || ''}">`)}</div>` +
+    field('Ghi chú', `<input name="note" maxlength="200" value="${esc(v.note)}" placeholder="Không bắt buộc">`),
     f => {
-      const v = readAmount(f); if (v === null) return false;
-      if (mode === 'take' && v > goalSaved(g)) { toast('Không thể rút nhiều hơn số đã để dành'); return false; }
-      if (mode === 'put' && v > balanceNow() - reserved()) { toast('Số này lớn hơn tiền bạn còn có thể dùng'); return false; }
-      g.deposits.push({ date: today(), amount: mode === 'put' ? v : -v });
-      commit(mode === 'put' ? 'Đã cất tiền' : 'Đã rút ra');
-    });
-  $('#mf').addEventListener('click', e => {
-    const b = e.target.closest('[data-mode]'); if (!b) return;
-    mode = b.dataset.mode;
-    $('#mf').querySelectorAll('[data-mode]').forEach(y => y.classList.toggle('on', y === b));
+      const date = f.elements.date.value, time = f.elements.time.value;
+      if (!isDate(date)) { toast('Hãy chọn ngày'); return false; }
+      const data = { kind, dir: mode === 'out' ? 'out' : 'in', amount: 0, qty: 0, gold: '', paid: 0, date, time, note: f.elements.note.value.trim() };
+      data.included = !isNew && !!e.included && e.date === date && (e.time || '') === time;
+      if (kind === 'gold') {
+        const q = parseQty(f.elements.qty.value) * +f.elements.unit.value;
+        if (!(q > 0) || q > 1e6) { toast('Hãy nhập số lượng vàng'); return false; }
+        data.qty = Math.round(q * 1000) / 1000; data.gold = f.elements.gold.value;
+        if (mode === 'out' && data.qty > goldHeld(data.gold, others())) { toast('Không đủ số vàng loại này để rút'); return false; }
+        if (mode !== 'have') {
+          const paid = f.elements.paid.value ? readAmount(f, 'paid', true) : 0;
+          if (paid === null) return false;
+          if (mode === 'from' && !paid) { toast('Nhập số tiền bạn đã trả để mua'); return false; }
+          data.paid = paid;
+        }
+      } else {
+        const amount = readAmount(f); if (amount === null) return false;
+        data.amount = amount; data.paid = mode === 'have' ? 0 : amount;
+        if (mode === 'out' && amount > moneyHeld(kind, others())) { toast('Không thể rút nhiều hơn số đang có'); return false; }
+      }
+      const available = balanceNow() + (e && e.dir === 'in' && !covered(e) ? e.paid : 0);
+      if (mode === 'from' && !covered(data) && data.paid > available) { toast('Số này lớn hơn tiền đang sử dụng'); return false; }
+      if (isNew) S.savings.push({ id: uid(), planId: null, ...data }); else Object.assign(e, data);
+      commit(mode === 'out' ? 'Đã rút ra' : 'Đã ghi vào tích góp');
+      if (data.kind === 'gold') refreshGold();
+    },
+    isNew ? null : () => { S.savings = S.savings.filter(x => x !== e); commit('Đã xóa'); });
+
+  const f = $('#mf');
+  const paint = () => {
+    f.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+    f.querySelectorAll('[data-kind]').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
+    $('#modeHint').textContent = { from: 'Lấy từ tiền đang sử dụng, tổng tiền không đổi.', have: 'Đã giữ từ trước hoặc được tặng, không trừ tiền đang sử dụng.', out: kind === 'gold' ? 'Bán vàng: tiền bán được cộng vào tiền đang sử dụng.' : 'Chuyển về tiền đang sử dụng.' }[mode];
+    const gold = kind === 'gold';
+    $('#moneyBox').hidden = gold; $('#goldBox').hidden = !gold; $('#paidBox').hidden = mode === 'have';
+    $('#paidBox label').textContent = mode === 'out' ? 'Số tiền bán được' : 'Số tiền đã trả để mua';
+    if (!gold) return;
+    const code = f.elements.gold.value, q = parseQty(f.elements.qty.value) * +f.elements.unit.value;
+    const price = goldPrice(code), buySide = goldPrice(code, mode === 'from' ? 'sell' : 'buy');
+    $('#goldEst').textContent = !price ? 'Chưa có giá vàng (cần mạng). Vẫn lưu được số lượng.' : q > 0 ? `Giá trị hiện tại ≈ ${money(q * price)}` : `Giá hiện tại: ${money(price)}/chỉ`;
+    if (!paidTouched && mode !== 'have') f.elements.paid.value = q > 0 && buySide ? NF.format(Math.round(q * buySide)) : '';
+  };
+  f.addEventListener('click', ev => {
+    const m = ev.target.closest('[data-mode]'), k = ev.target.closest('[data-kind]');
+    if (m) { mode = m.dataset.mode; paint(); }
+    if (k) { kind = k.dataset.kind; if (kind === 'gold') { if (isNew && mode === 'from') mode = 'have'; refreshGold(); } paint(); }
   });
+  f.addEventListener('input', ev => { if (ev.target.name === 'paid') paidTouched = true; else paint(); });
+  f.addEventListener('change', paint);
+  paint();
 }
+
+function planModal(p) {
+  const v = p || { kind: 'bank', amount: 0, day: 5 };
+  openModal(p ? 'Sửa góp hằng tháng' : 'Góp hằng tháng',
+    field('Góp vào', `<select name="kind">${MONEY_KINDS.map(k => `<option value="${k}" ${k === v.kind ? 'selected' : ''}>${SAVE_KINDS[k]}</option>`).join('')}</select>`) +
+    amountField('Số tiền mỗi tháng', v.amount) + field('Ngày trong tháng (1–31)', `<input type="number" name="day" min="1" max="31" value="${v.day}">`),
+    f => {
+      const amount = readAmount(f); if (amount === null) return false;
+      const data = { kind: f.elements.kind.value, amount, day: Math.min(31, Math.max(1, num(f.elements.day.value) || 1)) };
+      if (p) Object.assign(p, data); else S.plans.push({ id: uid(), ...data });
+      commit('Đã lưu');
+    },
+    p ? () => { S.plans = S.plans.filter(x => x !== p); commit('Đã xóa'); } : null);
+}
+
+// ====================== GIÁ VÀNG ======================
+// Chỉ tải bảng giá công khai về, không gửi số liệu nào của bạn đi. Mất mạng thì dùng giá lần trước.
+const GOLD_URL = 'https://www.vang.today/api/prices';
+function loadGold() {
+  try { const g = JSON.parse(localStorage.getItem('dongtien.gold')); if (g && g.prices) return g; } catch (e) { /* chưa có */ }
+  return { at: 0, date: '', time: '', prices: {} };
+}
+async function refreshGold(force) {
+  if (!force && Date.now() - GOLD.at < 30 * 60e3) return true;
+  try {
+    const j = await (await fetch(GOLD_URL, { cache: 'no-store' })).json();
+    const prices = {};
+    for (const code in GOLD_TYPES) {
+      const p = j.prices && j.prices[code];
+      // chặn số vô lý (đổi đơn vị, lỗi nguồn): giá 1 cây phải từ 20 triệu đến 1 tỷ
+      const ok = x => Number.isFinite(x) && x > 2e7 && x < 1e9;
+      if (p && p.currency === 'VND' && ok(p.buy)) prices[code] = { buy: p.buy, sell: ok(p.sell) ? p.sell : p.buy };
+    }
+    if (!Object.keys(prices).length) return false;
+    GOLD = { at: Date.now(), date: isDate(j.date) ? j.date : today(), time: isTime(j.time) ? j.time : '', prices: { ...GOLD.prices, ...prices } };
+    try { localStorage.setItem('dongtien.gold', JSON.stringify(GOLD)); } catch (e) { /* vẫn dùng cho phiên này */ }
+    if (modalBg.hidden && !(document.activeElement && document.activeElement.matches('input'))) render();
+    else if (!modalBg.hidden) { const sel = $('#mf') && $('#mf').elements.gold; if (sel) sel.dispatchEvent(new Event('change', { bubbles: true })); }
+    return true;
+  } catch (e) { return false; }
+}
+const usesGold = () => S.savings.some(e => e.kind === 'gold');
 
 // ====================== SAO LƯU ======================
 function download(name, text, mime) {
@@ -967,6 +1156,7 @@ function exportCsv() {
   const q = v => { let s = String(v); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
   const rows = [['Ngày', 'Loại', 'Danh mục', 'Số tiền', 'Ghi chú'].map(q).join(',')];
   [...S.tx].sort((a, b) => a.date.localeCompare(b.date)).forEach(t => rows.push([q(t.date), q(t.type === 'in' ? 'Thu' : 'Chi'), q(catOf(t.type, t.cat).name), t.amount, q(t.note)].join(',')));
+  [...S.savings].sort((a, b) => a.date.localeCompare(b.date)).forEach(e => rows.push([q(e.date), q(e.dir === 'out' ? 'Rút tích góp' : 'Tích góp'), q(e.kind === 'gold' ? `${GOLD_TYPES[e.gold]} (${qtyText(e.qty)})` : SAVE_KINDS[e.kind]), e.kind === 'gold' ? e.paid : e.amount, q(e.note)].join(',')));
   download(`dong-tien-${today()}.csv`, '﻿' + rows.join('\r\n'), 'text/csv;charset=utf-8');
 }
 function importJson(file) {
@@ -1008,9 +1198,15 @@ function demoData() {
   s.recurring = [{ id: uid(), type: 'in', cat: 'salary', amount: 18000000, day: 1, note: 'Lương' }, { id: uid(), type: 'out', cat: 'home', amount: 4000000, day: 2, note: 'Tiền nhà' }];
   s.tx.forEach(t => { const r = s.recurring.find(r => r.note === t.note); if (r) t.recurId = r.id; });
   s.goals = [
-    { id: uid(), name: 'Điện thoại mới', icon: '📱', target: 20000000, deadline: addMonths(now, 5), priority: 1, done: false, deposits: [{ date: addMonths(now, -1) + '-05', amount: 6000000 }] },
-    { id: uid(), name: 'Mua xe máy', icon: '🏍️', target: 45000000, deadline: addMonths(now, 11), priority: 2, done: false, deposits: [{ date: addMonths(now, -2) + '-05', amount: 8000000 }] }
+    { id: uid(), name: 'Điện thoại mới', icon: '📱', target: 20000000, deadline: addMonths(now, 5), priority: 1, done: false, deposits: [] },
+    { id: uid(), name: 'Mua xe máy', icon: '🏍️', target: 45000000, deadline: addMonths(now, 11), priority: 2, done: false, deposits: [] }
   ];
+  const saveIn = (monthsAgo, kind, amount, linked, extra = {}) => s.savings.push({ id: uid(), kind, dir: 'in', amount, qty: 0, gold: '', paid: linked ? amount : 0, date: addMonths(now, -monthsAgo) + '-01', time: '08:00', included: false, note: '', planId: null, ...extra });
+  saveIn(3, 'bank', 10000000, false);
+  saveIn(2, 'cash', 3000000, true);
+  saveIn(1, 'bank', 4000000, true);
+  saveIn(4, 'gold', 0, false, { qty: 2, gold: 'SJ9999' });
+  s.plans = [{ id: uid(), kind: 'bank', amount: 2000000, day: 5 }];
   return s;
 }
 
@@ -1042,12 +1238,33 @@ const actions = {
   },
   addGoal: () => goalModal(null),
   editGoal: el => goalModal(S.goals.find(g => g.id === el.dataset.id)),
-  deposit: el => depositModal(S.goals.find(g => g.id === el.dataset.id)),
+  goSave: () => goTab('save'),
+  addSaving: el => { savingModal(null, el.dataset.v, el.dataset.v === 'have' ? 'gold' : 'cash'); if (el.dataset.v === 'have') refreshGold(); },
+  editSaving: el => { const e = S.savings.find(x => x.id === el.dataset.id); if (e) savingModal(e); },
+  addPlan: () => planModal(null),
+  editPlan: el => planModal(S.plans.find(p => p.id === el.dataset.id)),
+  applySave: el => {
+    const p = S.plans.find(x => x.id === el.dataset.id), mk = thisMonth();
+    if (!p || !pendingPlans(mk).includes(p)) return;
+    if (p.amount > balanceNow()) return toast('Số này lớn hơn tiền đang sử dụng');
+    S.savings.push({ id: uid(), kind: p.kind, dir: 'in', amount: p.amount, qty: 0, gold: '', paid: p.amount, date: today(), time: timeOf(new Date()), included: false, note: 'Góp hằng tháng', planId: p.id });
+    commit('Đã góp');
+  },
+  refreshGold: async () => { toast('Đang lấy giá vàng…'); const ok = await refreshGold(true); toast(ok ? 'Đã cập nhật giá vàng' : 'Không lấy được giá, dùng giá lần trước'); },
   finishGoal: el => {
     const g = S.goals.find(x => x.id === el.dataset.id);
-    if (!confirm(`Đánh dấu "${g.name}" đã hoàn thành? App sẽ ghi một khoản chi ${money(g.target)} hôm nay (bạn có thể sửa hoặc xóa trong Thu chi).`)) return;
+    const use = [];
+    let need = g.target;
+    for (const k of ['bank', 'cash', 'other']) {
+      const take = S.goalKinds[k] ? Math.min(need, Math.max(0, moneyHeld(k))) : 0;
+      if (take > 0) { use.push([k, take]); need -= take; }
+    }
+    const fromSave = g.target - need;
+    if (!confirm(`Đánh dấu "${g.name}" đã mua xong?\nGhi khoản chi ${money(g.target)} hôm nay:\n- Lấy từ Tích góp: ${money(fromSave)}${need ? `\n- Lấy từ tiền đang sử dụng: ${money(need)} (nếu bạn bán vàng để mua, hãy Rút vàng trước)` : ''}`)) return;
+    const stamp = { date: today(), time: timeOf(new Date()) };
+    for (const [kind, amount] of use) S.savings.push({ id: uid(), kind, dir: 'out', amount, qty: 0, gold: '', paid: amount, included: false, note: 'Mua: ' + g.name, planId: null, ...stamp });
     g.done = true;
-    S.tx.push({ id: uid(), type: 'out', cat: 'other', amount: g.target, date: today(), time: timeOf(new Date()), note: 'Hoàn thành mục tiêu: ' + g.name, recurId: null });
+    S.tx.push({ id: uid(), type: 'out', cat: 'other', amount: g.target, note: 'Hoàn thành mục tiêu: ' + g.name, recurId: null, ...stamp });
     commit('Chúc mừng bạn');
   },
   applyPlan: () => { buildPlan().cuts.forEach(c => { if (c.limit > 0) S.budgets[c.cat.id] = c.limit; }); commit('Đã đặt ngân sách theo đề xuất'); },
@@ -1063,6 +1280,8 @@ const actions = {
 
 view.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el && actions[el.dataset.act]) actions[el.dataset.act](el); });
 view.addEventListener('change', e => {
+  const kind = e.target.dataset.goalkind;
+  if (kind) { S.goalKinds[kind] = e.target.checked; return commit(e.target.checked ? 'Đã tính cho mục tiêu' : 'Không tính cho mục tiêu'); }
   if (e.target.id === 'importFile' && e.target.files[0]) return importJson(e.target.files[0]);
   const id = e.target.dataset.budget;
   if (!id) return;
@@ -1072,18 +1291,21 @@ view.addEventListener('change', e => {
   e.target.value = v ? NF.format(v) : '';
   save(); toast('Đã lưu ngân sách');
 });
-document.querySelector('.tabbar').addEventListener('click', e => {
-  const b = e.target.closest('button[data-tab]'); if (!b) return;
-  tab = b.dataset.tab; if (tab === 'home') { anchor = today(); picked = null; }
+function goTab(name) {
+  tab = name; if (tab === 'home') { anchor = today(); picked = null; }
   for (const k in segFrom) delete segFrom[k];
   animateNext = true;
   render(); window.scrollTo(0, 0);
-});
-$('#fab').addEventListener('click', () => txModal(null, 'out'));
+  if (usesGold()) refreshGold();
+}
+for (const el of [document.querySelector('.tabbar'), document.querySelector('.topbar')]) {
+  el.addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b) goTab(b.dataset.tab); });
+}
+$('#fab').addEventListener('click', () => (tab === 'save' ? savingModal(null, 'from') : txModal(null, 'out')));
 modalBg.addEventListener('click', e => { if (e.target === modalBg) closeModal(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 // Mở lại app sau nhiều ngày: cập nhật ngày/tháng hiện tại.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && modalBg.hidden) { animateNext = true; render(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && modalBg.hidden) { animateNext = true; render(); if (usesGold()) refreshGold(); } });
 $('#themeBtn').addEventListener('click', () => { setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); if (tab === 'settings') render(); });
 darkQuery.addEventListener('change', applyTheme);
 document.addEventListener('touchstart', () => {}, { passive: true }); // để iOS nhận hiệu ứng nhấn
@@ -1091,6 +1313,7 @@ window.addEventListener('storage', e => { if (e.key === KEY) { S = load(); rende
 
 applyTheme();
 render();
+if (usesGold()) refreshGold();
 // ====================== TỰ CẬP NHẬT ======================
 // Mỗi lần mở lại app thì hỏi máy chủ; có bản mới (sw.js đổi) thì tự tải lại. Số liệu không bị đụng đến.
 let swReg = null;
