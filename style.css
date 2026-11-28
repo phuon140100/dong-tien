@@ -1,7 +1,7 @@
 :root{
   --bg:#f2f2f7; --card:#ffffff; --soft:rgba(118,118,128,.12); --ink:#000000; --muted:#6d6d72; --line:rgba(60,60,67,.14);
   --brand:#0f766e; --on-brand:#ffffff; --brand-soft:rgba(15,118,110,.12);
-  --in:#0d9488; --out:#e8590c;
+  --in:#0d9488; --out:#e8590c; --bal:#007aff;
   --good:#0b7a53; --good-soft:rgba(52,199,89,.14); --warn:#a3560a; --warn-soft:rgba(255,149,0,.14); --bad:#d70015; --bad-soft:rgba(255,59,48,.12);
   --bar:rgba(249,249,249,.78); --pill:#ffffff; --sheet:#f2f2f7;
   --spring:cubic-bezier(.32,.72,0,1);
@@ -10,7 +10,7 @@
 :root[data-theme="dark"]{
   --bg:#000000; --card:#1c1c1e; --soft:rgba(118,118,128,.24); --ink:#ffffff; --muted:#98989f; --line:rgba(84,84,88,.55);
   --brand:#2dd4bf; --on-brand:#04302b; --brand-soft:rgba(45,212,191,.18);
-  --good:#30d158; --good-soft:rgba(48,209,88,.17); --warn:#ffb340; --warn-soft:rgba(255,159,10,.17); --bad:#ff6961; --bad-soft:rgba(255,69,58,.18);
+  --bal:#0a84ff; --good:#30d158; --good-soft:rgba(48,209,88,.17); --warn:#ffb340; --warn-soft:rgba(255,159,10,.17); --bad:#ff6961; --bad-soft:rgba(255,69,58,.18);
   --bar:rgba(22,22,24,.76); --pill:#636366; --sheet:#1c1c1e;
   color-scheme:dark;
 }
@@ -95,17 +95,21 @@ main > .stepper{margin-bottom:12px}
 .kpis span{display:block;font-size:12.5px;color:var(--muted)}
 .kpis b{display:block;font-size:15px;letter-spacing:-.4px;overflow-wrap:anywhere}
 i.in,i.out,i.bal{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;background:var(--in)}
-i.out{background:var(--out)} i.bal{background:var(--ink);height:3px;border-radius:2px;vertical-align:3px}
+i.out{background:var(--out)} i.bal{background:var(--bal);height:3px;border-radius:2px;vertical-align:3px}
 
 /* biểu đồ */
-.flow{display:block;width:100%;height:auto;user-select:none;-webkit-user-select:none;overflow:visible}
+.flow{display:block;margin-top:18px!important;width:100%;height:auto;user-select:none;-webkit-user-select:none;overflow:visible}
 .flow text{fill:var(--muted);font-size:9.5px;letter-spacing:.4px}
 .flow text.x{font-size:10.5px;letter-spacing:0}
 .flow text.x.on{fill:var(--ink);font-weight:700}
-.flow .pickbg{fill:var(--soft)}
-.flow .area{fill:var(--ink);opacity:.07}
-.flow .balline{fill:none;stroke:var(--ink);stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round}
-.flow .dot{fill:var(--ink);stroke:var(--card);stroke-width:2}
+.flow .guide{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3;opacity:.55}
+.flow .xpill{fill:var(--soft)}
+.flow .sep{stroke:var(--line);stroke-width:1}
+.flow .area{fill:url(#balfill)}
+.flow .g0{stop-color:var(--bal);stop-opacity:.26}
+.flow .g1{stop-color:var(--bal);stop-opacity:0}
+.flow .balline{fill:none;stroke:var(--bal);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+.flow .dot{fill:var(--bal);stroke:var(--card);stroke-width:2.5}
 .flow .zero{stroke:var(--muted);opacity:.35}
 .flow .hit{fill:transparent;cursor:pointer}
 .flow.anim .bar{animation:grow .8s var(--spring) backwards}
@@ -228,3 +232,11 @@ main.enter .progress div{animation:fill 1s var(--spring) .2s backwards}
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}
 }
+
+/* chốt số dư */
+.check{display:flex;gap:10px;align-items:center;background:var(--card);border-radius:12px;padding:11px 14px;font-size:14px;margin-bottom:12px}
+.check[hidden],.note[hidden]{display:none}
+.check input{width:20px;height:20px;flex:none;accent-color:var(--brand)}
+.note.info{background:var(--brand-soft);color:var(--ink);margin-bottom:12px}
+.note.gap{margin-bottom:14px}
+.since{font-size:12.5px;color:var(--muted);margin-top:4px}

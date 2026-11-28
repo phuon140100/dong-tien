@@ -35,7 +35,7 @@ const GOAL_ICONS = ['🏍️', '🚗', '📱', '💻', '🏠', '✈️', '💍',
 
 // ====================== LƯU TRỮ ======================
 const KEY = 'dongtien.v1';
-const blank = () => ({ version: 1, opening: 0, hasOpening: false, tx: [], recurring: [], budgets: {}, goals: [], lastBackup: null, demo: false });
+const blank = () => ({ version: 1, opening: 0, hasOpening: false, anchor: null, tx: [], recurring: [], budgets: {}, goals: [], lastBackup: null, demo: false });
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const num = v => (Number.isFinite(+v) ? Math.round(+v) : 0);
@@ -50,7 +50,7 @@ function normalize(d) {
   s.hasOpening = !!d.hasOpening;
   s.tx = (Array.isArray(d.tx) ? d.tx : []).filter(t => t && isDate(t.date) && num(t.amount) > 0).map(t => ({
     id: safeId(t.id), type: t.type === 'in' ? 'in' : 'out', amount: num(t.amount), cat: String(t.cat || ''),
-    date: t.date, note: String(t.note || '').slice(0, 200), recurId: t.recurId ? safeId(t.recurId) : null
+    date: t.date, note: String(t.note || '').slice(0, 200), recurId: t.recurId ? safeId(t.recurId) : null, included: !!t.included
   }));
   s.recurring = (Array.isArray(d.recurring) ? d.recurring : []).filter(r => r && num(r.amount) > 0).map(r => ({
     id: safeId(r.id), type: r.type === 'in' ? 'in' : 'out', amount: num(r.amount), cat: String(r.cat || ''),
@@ -66,7 +66,26 @@ function normalize(d) {
   }));
   s.lastBackup = isDate(d.lastBackup) ? d.lastBackup : null;
   s.demo = !!d.demo;
+  s.anchor = d.anchor && isDate(d.anchor.date) && Number.isFinite(+d.anchor.amount) ? { date: d.anchor.date, amount: num(d.anchor.amount) } : null;
+  return recompute(s);
+}
+
+// ----- chốt số dư -----
+// anchor = "ngày X tôi đang có Y đồng". Khoản trước ngày X (hoặc cùng ngày và đã đánh dấu)
+// đã nằm trong Y: chỉ dùng để thống kê. Số đầu kỳ được tính ngược từ Y.
+function covered(t, s = S) {
+  return !!s.anchor && (t.date < s.anchor.date || (t.date === s.anchor.date && !!t.included));
+}
+function recompute(s) {
+  if (s.anchor) s.opening = s.anchor.amount - s.tx.reduce((a, t) => (covered(t, s) ? a + (t.type === 'in' ? t.amount : -t.amount) : a), 0);
   return s;
+}
+function setAnchor(amount) {
+  const date = today();
+  S.tx.forEach(t => { t.included = t.date === date; });
+  S.anchor = { date, amount };
+  S.hasOpening = true;
+  recompute(S);
 }
 
 function load() {
@@ -79,6 +98,7 @@ function load() {
   }
 }
 function save() {
+  recompute(S);
   try { localStorage.setItem(KEY, JSON.stringify(S)); }
   catch (e) { alert('Không lưu được dữ liệu: bộ nhớ trình duyệt đầy hoặc bị chặn. Hãy xuất file sao lưu ngay.'); }
 }
@@ -101,6 +121,7 @@ const dayLabel = ds => {
 };
 
 const NF = new Intl.NumberFormat('vi-VN');
+const dmy = ds => ds.split('-').reverse().join('/');
 const money = v => (v < 0 ? '−' : '') + NF.format(Math.abs(Math.round(v))) + ' ₫';
 const short = v => {
   const a = Math.abs(v), sg = v < 0 ? '−' : '';
@@ -455,12 +476,15 @@ function flowData(range) {
 function flowChart(data, sel, animate) {
   const W = 360, L = 6, R = 6, n = data.length, slot = (W - L - R) / n;
   const cx = i => L + slot * i + slot / 2;
-  const balTop = 22, balBot = 80;
+  const balTop = 30, balBot = 86;
   const bals = data.filter(d => d.balance !== null).map(d => d.balance);
-  const hi = Math.max(0, ...bals), lo = Math.min(0, ...bals), span = hi - lo || 1;
-  const by = v => balBot - (v - lo) / span * (balBot - balTop);
+  const max = bals.length ? Math.max(...bals) : 0, min = bals.length ? Math.min(...bals) : 0;
+  // đệm ít nhất 15% giá trị để thay đổi nhỏ không bị phóng đại
+  const pad = Math.max((max - min) * 0.2, Math.max(Math.abs(max), Math.abs(min)) * 0.15, 1);
+  const hi = max + pad, lo = min - pad;
+  const by = v => balBot - (v - lo) / (hi - lo) * (balBot - balTop);
 
-  const barTop = 108, barH = 112;
+  const sep = 104, barTop = 134, barH = 108;
   const maxIn = Math.max(0, ...data.map(d => d.income)), maxOut = Math.max(0, ...data.map(d => d.expense));
   const unit = barH / (maxIn + maxOut || 1);
   const zero = maxIn + maxOut ? barTop + maxIn * unit : barTop + barH / 2;
@@ -474,12 +498,17 @@ function flowChart(data, sel, animate) {
   };
 
   let s = '';
-  if (sel >= 0) s += `<rect class="pickbg" x="${L + slot * sel + 1}" y="4" width="${slot - 2}" height="${barTop + barH - 2}" rx="8"/>`;
-  s += `<text x="${L}" y="12">SỐ DƯ</text><text x="${L}" y="${barTop - 10}">TIỀN VÀO / RA</text>`;
+  s += '<defs><linearGradient id="balfill" x1="0" y1="0" x2="0" y2="1"><stop class="g0" offset="0"/><stop class="g1" offset="1"/></linearGradient></defs>';
+  if (sel >= 0) {
+    const guide = (y1, y2) => `<line class="guide" x1="${cx(sel)}" x2="${cx(sel)}" y1="${y1}" y2="${y2}"/>`;
+    s += guide(balTop - 6, balBot) + guide(barTop - 4, barTop + barH + 4);
+    s += `<rect class="xpill" x="${cx(sel) - Math.min(23, slot / 2)}" y="${barTop + barH + 10}" width="${Math.min(46, slot)}" height="17" rx="8.5"/>`;
+  }
+  s += `<line class="sep" x1="${L}" x2="${W - R}" y1="${sep}" y2="${sep}"/><text x="${L}" y="12">SỐ DƯ</text><text x="${L}" y="${sep + 18}">TIỀN VÀO / RA</text>`;
   const pts = data.map((d, i) => (d.balance === null ? null : [cx(i), by(d.balance)])).filter(Boolean);
   if (pts.length > 1) {
     const line = pts.map(p => p.join(',')).join(' ');
-    s += `<polygon class="area" points="${pts[0][0]},${by(0)} ${line} ${pts[pts.length - 1][0]},${by(0)}"/><polyline class="balline" pathLength="1" points="${line}"/>`;
+    s += `<polygon class="area" points="${pts[0][0]},${balBot} ${line} ${pts[pts.length - 1][0]},${balBot}"/><polyline class="balline" pathLength="1" points="${line}"/>`;
   }
   data.forEach((d, i) => {
     if (d.balance !== null && (i === sel || pts.length === 1)) s += `<circle class="dot" cx="${cx(i)}" cy="${by(d.balance)}" r="4.5"/>`;
@@ -487,10 +516,10 @@ function flowChart(data, sel, animate) {
   });
   s += `<line class="zero" x1="${L}" x2="${W - R}" y1="${zero}" y2="${zero}"/>`;
   data.forEach((d, i) => {
-    s += `<text class="x ${i === sel ? 'on' : ''}" x="${cx(i)}" y="${barTop + barH + 18}" text-anchor="middle">${d.label}</text>`;
-    s += `<rect class="hit" data-act="pick" data-v="${i}" x="${L + slot * i}" y="0" width="${slot}" height="${barTop + barH + 24}"><title>${d.long}: thu ${money(d.income)}, chi ${money(d.expense)}${d.balance === null ? '' : ', còn ' + money(d.balance)}</title></rect>`;
+    s += `<text class="x ${i === sel ? 'on' : ''}" x="${cx(i)}" y="${barTop + barH + 22}" text-anchor="middle">${d.label}</text>`;
+    s += `<rect class="hit" data-act="pick" data-v="${i}" x="${L + slot * i}" y="0" width="${slot}" height="${barTop + barH + 30}"><title>${d.long}: thu ${money(d.income)}, chi ${money(d.expense)}${d.balance === null ? '' : ', còn ' + money(d.balance)}</title></rect>`;
   });
-  return `<svg class="flow${animate ? ' anim' : ''}" viewBox="0 0 ${W} ${barTop + barH + 26}" role="img" aria-label="Biểu đồ dòng tiền">${s}</svg>`;
+  return `<svg class="flow${animate ? ' anim' : ''}" viewBox="0 0 ${W} ${barTop + barH + 30}" role="img" aria-label="Biểu đồ dòng tiền">${s}</svg>`;
 }
 
 // ====================== GIAO DIỆN ======================
@@ -506,7 +535,7 @@ const kpis = (a, b, c) => `<div class="kpis">${[a, b, c].map(([l, v, cls, dot]) 
 function txItem(t) {
   const c = catOf(t.type, t.cat);
   return `<div class="item tap" data-act="editTx" data-id="${t.id}">${tile(c.id)}
-    <div class="main"><div class="t">${c.name}</div><div class="s">${esc(t.note) || (t.recurId ? 'Khoản cố định' : '')}</div></div>
+    <div class="main"><div class="t">${c.name}</div><div class="s">${[esc(t.note) || (t.recurId ? 'Khoản cố định' : ''), t.included && covered(t) ? 'đã tính trong số dư' : ''].filter(Boolean).join(' · ')}</div></div>
     <div class="amt ${t.type === 'in' ? 'in' : ''}">${t.type === 'in' ? '+' : '−'}${NF.format(t.amount)}</div></div>`;
 }
 
@@ -563,7 +592,9 @@ function renderHome() {
   if (S.demo) h += `<div class="demo"><span>Đang xem <b>dữ liệu mẫu</b></span><button class="btn sm" data-act="clearDemo">Bắt đầu thật</button></div>`;
   h += `<section class="balance"><div class="lbl">Số tiền đang có <button class="link" data-act="setBalance">Sửa</button></div>
     <div class="big" id="balance">${money(bal)}</div>
-    <div class="sub"><span>Có thể chi <b>${money(bal - res)}</b></span><span>Để dành <b>${money(res)}</b></span></div></section>`;
+    <div class="sub"><span>Có thể chi <b>${money(bal - res)}</b></span><span>Để dành <b>${money(res)}</b></span></div>${S.anchor ? `<div class="since">Chốt ngày ${dmy(S.anchor.date)}: ${money(S.anchor.amount)}</div>` : ''}</section>`;
+  // dữ liệu từ bản cũ chưa có ngày chốt
+  if (S.hasOpening && !S.anchor && !S.demo) h += `<section class="card"><h3>Nhập lại số tiền đang có</h3><p class="muted">Cách tính số dư đã được sửa. Nhập đúng số tiền bạn đang có hôm nay để app tính lại; các khoản đã ghi vẫn giữ nguyên.</p><button class="btn primary" data-act="setBalance">Nhập lại</button></section>`;
   if (!S.hasOpening && !S.tx.length) {
     return h + `<section class="card"><h3>Bắt đầu trong 1 phút</h3>
       <p class="muted">Nhập số tiền bạn đang có, sau đó ghi thu chi hằng ngày bằng nút <b>+</b>.</p>
@@ -594,6 +625,7 @@ function renderTx() {
   const st = monthStat(curMonth);
   let h = monthNav();
   h += `<section class="card">${kpis(['Thu', money(st.income), '', 'in'], ['Chi', money(st.expense), '', 'out'], ['Còn lại', money(st.closing)])}</section>`;
+  if (S.anchor && curMonth <= S.anchor.date.slice(0, 7)) h += `<div class="note info gap">Số dư chốt ngày ${dmy(S.anchor.date)}. Khoản trước ngày này chỉ để thống kê.</div>`;
   h += segmented('filter', 'filter', [['all', 'Tất cả'], ['in', 'Tiền vào'], ['out', 'Chi tiêu']], txFilter);
   const list = st.list.filter(t => txFilter === 'all' || t.type === txFilter).sort((a, b) => b.date.localeCompare(a.date));
   if (!list.length) return h + empty('list', 'Chưa có giao dịch. Bấm nút + để ghi.');
@@ -789,25 +821,36 @@ function txModal(t, type = 'out') {
   let get;
   openModal(isNew ? 'Thêm giao dịch' : 'Sửa giao dịch',
     typeSeg + amountField('Số tiền', v.amount) + field('Danh mục', '<div class="chips"></div>') +
-    field('Ngày', `<input type="date" name="date" value="${v.date}">`) + field('Ghi chú', `<input name="note" maxlength="200" value="${esc(v.note)}" placeholder="Không bắt buộc">`),
+    field('Ngày', `<input type="date" name="date" value="${v.date}">`) + field('Ghi chú', `<input name="note" maxlength="200" value="${esc(v.note)}" placeholder="Không bắt buộc">`) +
+    `<label class="check" id="incRow" hidden><input type="checkbox" name="included" ${v.included ? 'checked' : ''}><span>Khoản này đã tính trong số dư tôi chốt hôm đó</span></label><div class="note info" id="pastNote" hidden></div>`,
     f => {
       const amount = readAmount(f); if (amount === null) return false;
       const date = f.elements.date.value;
       if (!isDate(date)) { toast('Hãy chọn ngày'); return false; }
       const data = { ...get(), amount, date, note: f.elements.note.value.trim() };
+      data.included = !!S.anchor && date === S.anchor.date && f.elements.included.checked;
       if (isNew) S.tx.push({ id: uid(), recurId: null, ...data }); else Object.assign(t, data);
       curMonth = date.slice(0, 7);
-      commit(isNew ? (data.type === 'in' ? 'Đã thêm tiền vào' : 'Đã ghi chi tiêu') : 'Đã cập nhật');
+      commit(covered(data) ? 'Đã ghi, số tiền đang có không đổi' : isNew ? (data.type === 'in' ? 'Đã thêm tiền vào' : 'Đã ghi chi tiêu') : 'Đã cập nhật');
     },
     isNew ? null : () => { S.tx = S.tx.filter(x => x.id !== t.id); commit('Đã xóa'); });
   get = typeAndCat($('#mf'), v.type, v.cat);
+  const dateInput = $('#mf').elements.date;
+  const paintAnchor = () => {
+    const a = S.anchor, d = dateInput.value;
+    $('#incRow').hidden = !(a && d === a.date);
+    $('#pastNote').hidden = !(a && d && d < a.date);
+    if (a) $('#pastNote').textContent = `Trước ngày chốt số dư ${dmy(a.date)}: chỉ ghi để thống kê, số tiền đang có không đổi.`;
+  };
+  dateInput.addEventListener('input', paintAnchor);
+  paintAnchor();
   if (isNew) $('#mf').elements.amount.focus();
 }
 
 function balanceModal() {
-  openModal('Số tiền đang có', `<p class="small muted">Tổng tiền mặt + tài khoản ngân hàng + ví điện tử <b>ngay lúc này</b>.</p>` + amountField('Số tiền', balanceNow() > 0 ? balanceNow() : 0), f => {
+  openModal('Số tiền đang có', `<p class="small muted">Tổng tiền mặt + tài khoản ngân hàng + ví điện tử <b>ngay lúc này</b>. Các khoản thu chi trước hôm nay chỉ để thống kê, không làm đổi số này.</p>` + amountField('Số tiền', balanceNow() > 0 ? balanceNow() : 0), f => {
     const v = readAmount(f, 'amount', true); if (v === null) return false;
-    S.opening += v - balanceNow(); S.hasOpening = true;
+    setAnchor(v);
     commit('Đã cập nhật số dư');
   });
 }
