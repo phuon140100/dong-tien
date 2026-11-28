@@ -34,6 +34,8 @@ const catOf = (type, id) => {
 const GOAL_ICONS = ['🏍️', '🚗', '📱', '💻', '🏠', '✈️', '💍', '🎓', '🛟', '🎯'];
 
 // ====================== LƯU TRỮ ======================
+// Mỗi lần sửa app: tăng số này (và CACHE trong sw.js) để chủ app biết điện thoại đã nhận bản mới.
+const APP_VERSION = '6', APP_DATE = '28/11/2026';
 const KEY = 'dongtien.v1';
 const blank = () => ({ version: 1, opening: 0, hasOpening: false, anchor: null, tx: [], recurring: [], budgets: {}, goals: [], lastBackup: null, demo: false });
 
@@ -704,7 +706,8 @@ function renderSettings() {
     <div class="row"><button class="btn primary" data-act="export">Sao lưu</button><button class="btn" data-act="import">Khôi phục</button><button class="btn" data-act="csv">Xuất Excel (CSV)</button></div>
     <div class="row">${!S.tx.length ? '<button class="btn" data-act="demo">Nạp dữ liệu mẫu</button>' : ''}<button class="btn danger" data-act="wipe">Xóa toàn bộ</button></div>
     <input type="file" id="importFile" accept=".json,application/json" hidden></section>
-  <section class="card"><h3>Cài lên điện thoại</h3><p class="muted small"><b>Android (Chrome):</b> menu ⋮ → “Cài đặt ứng dụng”.<br><b>iPhone (Safari):</b> Chia sẻ → “Thêm vào MH chính”.</p>${installEvt ? '<button class="btn primary" data-act="install">Cài đặt ngay</button>' : ''}</section>`;
+  <section class="card"><h3>Cài lên điện thoại</h3><p class="muted small"><b>Android (Chrome):</b> menu ⋮ → “Cài đặt ứng dụng”.<br><b>iPhone (Safari):</b> Chia sẻ → “Thêm vào MH chính”.</p>${installEvt ? '<button class="btn primary" data-act="install">Cài đặt ngay</button>' : ''}</section>
+  <section class="card"><div class="between"><h3>Phiên bản</h3><b id="appVersion">${APP_VERSION}</b></div><p class="muted small">Cập nhật ngày ${APP_DATE}</p></section>`;
 }
 
 const TITLES = { home: 'Tổng quan', tx: 'Thu chi', goals: 'Mục tiêu', settings: 'Cài đặt' };
