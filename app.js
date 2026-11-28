@@ -35,13 +35,15 @@ const GOAL_ICONS = ['🏍️', '🚗', '📱', '💻', '🏠', '✈️', '💍',
 
 // ====================== LƯU TRỮ ======================
 // Mỗi lần sửa app: tăng số này (và CACHE trong sw.js) để chủ app biết điện thoại đã nhận bản mới.
-const APP_VERSION = '7', APP_DATE = '28/11/2026';
+const APP_VERSION = '8', APP_DATE = '28/11/2026';
 const KEY = 'dongtien.v1';
 const blank = () => ({ version: 1, opening: 0, hasOpening: false, anchor: null, tx: [], recurring: [], budgets: {}, goals: [], lastBackup: null, demo: false });
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const num = v => (Number.isFinite(+v) ? Math.round(+v) : 0);
 const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const isTime = s => typeof s === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+const timeOf = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 const safeId = s => (typeof s === 'string' && /^[\w-]{1,40}$/.test(s) ? s : uid());
 
 // Làm sạch dữ liệu (kể cả khi nhập từ file sao lưu).
@@ -52,7 +54,7 @@ function normalize(d) {
   s.hasOpening = !!d.hasOpening;
   s.tx = (Array.isArray(d.tx) ? d.tx : []).filter(t => t && isDate(t.date) && num(t.amount) > 0).map(t => ({
     id: safeId(t.id), type: t.type === 'in' ? 'in' : 'out', amount: num(t.amount), cat: String(t.cat || ''),
-    date: t.date, note: String(t.note || '').slice(0, 200), recurId: t.recurId ? safeId(t.recurId) : null, included: !!t.included
+    date: t.date, note: String(t.note || '').slice(0, 200), recurId: t.recurId ? safeId(t.recurId) : null, included: !!t.included, time: isTime(t.time) ? t.time : ''
   }));
   s.recurring = (Array.isArray(d.recurring) ? d.recurring : []).filter(r => r && num(r.amount) > 0).map(r => ({
     id: safeId(r.id), type: r.type === 'in' ? 'in' : 'out', amount: num(r.amount), cat: String(r.cat || ''),
@@ -68,15 +70,28 @@ function normalize(d) {
   }));
   s.lastBackup = isDate(d.lastBackup) ? d.lastBackup : null;
   s.demo = !!d.demo;
-  s.anchor = d.anchor && isDate(d.anchor.date) && Number.isFinite(+d.anchor.amount) ? { date: d.anchor.date, amount: num(d.anchor.amount) } : null;
+  s.anchor = d.anchor && isDate(d.anchor.date) && Number.isFinite(+d.anchor.amount) ? { date: d.anchor.date, time: isTime(d.anchor.time) ? d.anchor.time : '', amount: num(d.anchor.amount) } : null;
+  migrate(s);
   return recompute(s);
 }
 
 // ----- chốt số dư -----
-// anchor = "ngày X tôi đang có Y đồng". Khoản trước ngày X (hoặc cùng ngày và đã đánh dấu)
-// đã nằm trong Y: chỉ dùng để thống kê. Số đầu kỳ được tính ngược từ Y.
+// anchor = "lúc giờ G ngày X tôi đang có Y đồng". Khoản phát sinh trước lúc đó đã nằm trong Y:
+// chỉ dùng để thống kê. Khoản từ lúc đó trở đi mới cộng/trừ. Số đầu kỳ được tính ngược từ Y.
+// included = khoản đã có sẵn khi chốt (hoặc dữ liệu cũ chưa lưu giờ).
 function covered(t, s = S) {
-  return !!s.anchor && (t.date < s.anchor.date || (t.date === s.anchor.date && !!t.included));
+  const a = s.anchor;
+  if (!a || t.date > a.date) return false;
+  return t.date < a.date || !!t.included || (!!t.time && !!a.time && t.time < a.time);
+}
+// Dữ liệu bản cũ không lưu lúc chốt: "opening" chính là số đã gõ ở ô "Số tiền đang có",
+// còn thời điểm lấy theo khoản được ghi sớm nhất (mã khoản chứa giờ tạo).
+function migrate(s) {
+  if (s.anchor || !s.hasOpening || s.demo) return;
+  const made = s.tx.map(t => parseInt(t.id.slice(0, -5), 36)).filter(ms => ms > 17e11 && ms <= Date.now() + 864e5);
+  const at = new Date(made.length ? Math.min(...made) : Date.now());
+  s.anchor = { date: dateKey(at), time: timeOf(at), amount: s.opening };
+  s.tx.forEach(t => { if (t.date === s.anchor.date) t.included = true; });
 }
 function recompute(s) {
   if (s.anchor) s.opening = s.anchor.amount - s.tx.reduce((a, t) => (covered(t, s) ? a + (t.type === 'in' ? t.amount : -t.amount) : a), 0);
@@ -85,7 +100,7 @@ function recompute(s) {
 function setAnchor(amount) {
   const date = today();
   S.tx.forEach(t => { t.included = t.date === date; });
-  S.anchor = { date, amount };
+  S.anchor = { date, time: timeOf(new Date()), amount };
   S.hasOpening = true;
   recompute(S);
 }
@@ -537,7 +552,7 @@ const kpis = (a, b, c) => `<div class="kpis">${[a, b, c].map(([l, v, cls, dot]) 
 function txItem(t) {
   const c = catOf(t.type, t.cat);
   return `<div class="item tap" data-act="editTx" data-id="${t.id}">${tile(c.id)}
-    <div class="main"><div class="t">${c.name}</div><div class="s">${[esc(t.note) || (t.recurId ? 'Khoản cố định' : ''), t.included && covered(t) ? 'đã tính trong số dư' : ''].filter(Boolean).join(' · ')}</div></div>
+    <div class="main"><div class="t">${c.name}</div><div class="s">${[esc(t.note) || (t.recurId ? 'Khoản cố định' : ''), S.anchor && t.date === S.anchor.date && covered(t) ? 'đã tính trong số dư' : ''].filter(Boolean).join(' · ')}</div></div>
     <div class="amt ${t.type === 'in' ? 'in' : ''}">${t.type === 'in' ? '+' : '−'}${NF.format(t.amount)}</div></div>`;
 }
 
@@ -594,9 +609,7 @@ function renderHome() {
   if (S.demo) h += `<div class="demo"><span>Đang xem <b>dữ liệu mẫu</b></span><button class="btn sm" data-act="clearDemo">Bắt đầu thật</button></div>`;
   h += `<section class="balance"><div class="lbl">Số tiền đang có <button class="link" data-act="setBalance">Sửa</button></div>
     <div class="big" id="balance">${money(bal)}</div>
-    <div class="sub"><span>Có thể chi <b>${money(bal - res)}</b></span><span>Để dành <b>${money(res)}</b></span></div>${S.anchor ? `<div class="since">Chốt ngày ${dmy(S.anchor.date)}: ${money(S.anchor.amount)}</div>` : ''}</section>`;
-  // dữ liệu từ bản cũ chưa có ngày chốt
-  if (S.hasOpening && !S.anchor && !S.demo) h += `<section class="card"><h3>Nhập lại số tiền đang có</h3><p class="muted">Cách tính số dư đã được sửa. Nhập đúng số tiền bạn đang có hôm nay để app tính lại; các khoản đã ghi vẫn giữ nguyên.</p><button class="btn primary" data-act="setBalance">Nhập lại</button></section>`;
+    <div class="sub"><span>Có thể chi <b>${money(bal - res)}</b></span><span>Để dành <b>${money(res)}</b></span></div>${S.anchor ? `<div class="since">Chốt lúc ${S.anchor.time} ngày ${dmy(S.anchor.date)}: ${money(S.anchor.amount)}</div>` : ''}</section>`;
   if (!S.hasOpening && !S.tx.length) {
     return h + `<section class="card"><h3>Bắt đầu trong 1 phút</h3>
       <p class="muted">Nhập số tiền bạn đang có, sau đó ghi thu chi hằng ngày bằng nút <b>+</b>.</p>
@@ -627,7 +640,7 @@ function renderTx() {
   const st = monthStat(curMonth);
   let h = monthNav();
   h += `<section class="card">${kpis(['Thu', money(st.income), '', 'in'], ['Chi', money(st.expense), '', 'out'], ['Còn lại', money(st.closing)])}</section>`;
-  if (S.anchor && curMonth <= S.anchor.date.slice(0, 7)) h += `<div class="note info gap">Số dư chốt ngày ${dmy(S.anchor.date)}. Khoản trước ngày này chỉ để thống kê.</div>`;
+  if (S.anchor && curMonth <= S.anchor.date.slice(0, 7)) h += `<div class="note info gap">Số dư chốt lúc ${S.anchor.time} ngày ${dmy(S.anchor.date)}. Khoản trước lúc đó chỉ để thống kê.</div>`;
   h += segmented('filter', 'filter', [['all', 'Tất cả'], ['in', 'Tiền vào'], ['out', 'Chi tiêu']], txFilter);
   const list = st.list.filter(t => txFilter === 'all' || t.type === txFilter).sort((a, b) => b.date.localeCompare(a.date));
   if (!list.length) return h + empty('list', 'Chưa có giao dịch. Bấm nút + để ghi.');
@@ -820,38 +833,46 @@ const typeSeg = `<div class="field"><div class="seg"><button type="button" class
 function txModal(t, type = 'out') {
   const isNew = !t;
   const def = curMonth !== thisMonth() && tab === 'tx' ? curMonth + '-01' : today();
-  const v = t || { type, cat: type === 'in' ? 'salary' : 'food', date: def, note: '', amount: 0 };
+  const v = t || { type, cat: type === 'in' ? 'salary' : 'food', date: def, time: timeOf(new Date()), note: '', amount: 0 };
   let get;
   openModal(isNew ? 'Thêm giao dịch' : 'Sửa giao dịch',
     typeSeg + amountField('Số tiền', v.amount) + field('Danh mục', '<div class="chips"></div>') +
-    field('Ngày', `<input type="date" name="date" value="${v.date}">`) + field('Ghi chú', `<input name="note" maxlength="200" value="${esc(v.note)}" placeholder="Không bắt buộc">`) +
-    `<label class="check" id="incRow" hidden><input type="checkbox" name="included" ${v.included ? 'checked' : ''}><span>Khoản này đã tính trong số dư tôi chốt hôm đó</span></label><div class="note info" id="pastNote" hidden></div>`,
+    `<div class="when">${field('Ngày', `<input type="date" name="date" value="${v.date}">`)}${field('Giờ', `<input type="time" name="time" value="${v.time || ''}">`)}</div>` + field('Ghi chú', `<input name="note" maxlength="200" value="${esc(v.note)}" placeholder="Không bắt buộc">`) +
+    `<div class="note info" id="pastNote" hidden></div>`,
     f => {
       const amount = readAmount(f); if (amount === null) return false;
       const date = f.elements.date.value;
       if (!isDate(date)) { toast('Hãy chọn ngày'); return false; }
       const data = { ...get(), amount, date, note: f.elements.note.value.trim() };
-      data.included = !!S.anchor && date === S.anchor.date && f.elements.included.checked;
+      data.time = f.elements.time.value;
+      // sửa ghi chú, số tiền… mà không đổi ngày giờ thì giữ nguyên trạng thái đã tính
+      data.included = !isNew && !!t.included && t.date === date && (t.time || '') === data.time;
       if (isNew) S.tx.push({ id: uid(), recurId: null, ...data }); else Object.assign(t, data);
       curMonth = date.slice(0, 7);
       commit(covered(data) ? 'Đã ghi, số tiền đang có không đổi' : isNew ? (data.type === 'in' ? 'Đã thêm tiền vào' : 'Đã ghi chi tiêu') : 'Đã cập nhật');
     },
     isNew ? null : () => { S.tx = S.tx.filter(x => x.id !== t.id); commit('Đã xóa'); });
   get = typeAndCat($('#mf'), v.type, v.cat);
-  const dateInput = $('#mf').elements.date;
+  const mf = $('#mf');
   const paintAnchor = () => {
-    const a = S.anchor, d = dateInput.value;
-    $('#incRow').hidden = !(a && d === a.date);
-    $('#pastNote').hidden = !(a && d && d < a.date);
-    if (a) $('#pastNote').textContent = `Trước ngày chốt số dư ${dmy(a.date)}: chỉ ghi để thống kê, số tiền đang có không đổi.`;
+    const a = S.anchor, date = mf.elements.date.value, time = mf.elements.time.value;
+    const show = !!a && !!date && date <= a.date;
+    $('#pastNote').hidden = !show;
+    if (!show) return;
+    const same = !isNew && !!t.included && t.date === date && (t.time || '') === time;
+    const when = `${a.time ? a.time + ' ' : ''}${dmy(a.date)}`;
+    $('#pastNote').textContent = covered({ date, time, included: same })
+      ? `Trước lúc chốt số dư (${when}): chỉ ghi để thống kê, số tiền đang có không đổi.`
+      : `Sau lúc chốt số dư (${when}): sẽ tính vào số tiền đang có. Nếu đã phát sinh trước đó, hãy chỉnh lại giờ.`;
   };
-  dateInput.addEventListener('input', paintAnchor);
+  mf.elements.date.addEventListener('input', paintAnchor);
+  mf.elements.time.addEventListener('input', paintAnchor);
   paintAnchor();
   if (isNew) $('#mf').elements.amount.focus();
 }
 
 function balanceModal() {
-  openModal('Số tiền đang có', `<p class="small muted">Tổng tiền mặt + tài khoản ngân hàng + ví điện tử <b>ngay lúc này</b>. Các khoản thu chi trước hôm nay chỉ để thống kê, không làm đổi số này.</p>` + amountField('Số tiền', balanceNow() > 0 ? balanceNow() : 0), f => {
+  openModal('Số tiền đang có', `<p class="small muted">Tổng tiền mặt + tài khoản ngân hàng + ví điện tử <b>ngay lúc này</b>. App ghi nhớ ngày giờ bạn lưu: khoản phát sinh trước đó chỉ để thống kê, không làm đổi số này.</p>` + amountField('Số tiền', balanceNow() > 0 ? balanceNow() : 0), f => {
     const v = readAmount(f, 'amount', true); if (v === null) return false;
     setAnchor(v);
     commit('Đã cập nhật số dư');
@@ -1016,7 +1037,7 @@ const actions = {
     if (!r || !pendingRecurring(mk).includes(r)) return;
     // Bấm "Đã nhận/Đã trả" nghĩa là tiền đã đi, nên không ghi ngày tương lai.
     const day = Math.min(r.day, daysIn(mk), new Date().getDate());
-    S.tx.push({ id: uid(), type: r.type, cat: r.cat, amount: r.amount, date: `${mk}-${pad2(day)}`, note: r.note, recurId: r.id });
+    S.tx.push({ id: uid(), type: r.type, cat: r.cat, amount: r.amount, date: `${mk}-${pad2(day)}`, time: day === new Date().getDate() ? timeOf(new Date()) : '', note: r.note, recurId: r.id });
     commit('Đã ghi nhận');
   },
   addGoal: () => goalModal(null),
@@ -1026,7 +1047,7 @@ const actions = {
     const g = S.goals.find(x => x.id === el.dataset.id);
     if (!confirm(`Đánh dấu "${g.name}" đã hoàn thành? App sẽ ghi một khoản chi ${money(g.target)} hôm nay (bạn có thể sửa hoặc xóa trong Thu chi).`)) return;
     g.done = true;
-    S.tx.push({ id: uid(), type: 'out', cat: 'other', amount: g.target, date: today(), note: 'Hoàn thành mục tiêu: ' + g.name, recurId: null });
+    S.tx.push({ id: uid(), type: 'out', cat: 'other', amount: g.target, date: today(), time: timeOf(new Date()), note: 'Hoàn thành mục tiêu: ' + g.name, recurId: null });
     commit('Chúc mừng bạn');
   },
   applyPlan: () => { buildPlan().cuts.forEach(c => { if (c.limit > 0) S.budgets[c.cat.id] = c.limit; }); commit('Đã đặt ngân sách theo đề xuất'); },
