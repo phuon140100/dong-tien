@@ -41,7 +41,7 @@ const GOLD_TYPES = { SJL1L10: 'Vàng miếng SJC', SJ9999: 'Nhẫn trơn SJC', P
 
 // ====================== LƯU TRỮ ======================
 // Mỗi lần sửa app: tăng số này (và CACHE trong sw.js) để chủ app biết điện thoại đã nhận bản mới.
-const APP_VERSION = '9', APP_DATE = '29/11/2026';
+const APP_VERSION = '10', APP_DATE = '29/11/2026';
 const KEY = 'dongtien.v1';
 const blank = () => ({ version: 1, opening: 0, hasOpening: false, anchor: null, tx: [], savings: [], plans: [], goalKinds: { cash: true, bank: true, gold: false, other: true }, recurring: [], budgets: {}, goals: [], lastBackup: null, demo: false });
 
@@ -739,8 +739,11 @@ function renderSave() {
   const list = upToToday(), total = savingsTotal(list);
   let h = `<section class="balance"><div class="lbl">Tổng tích góp</div><div class="big">${money(total)}</div>
     <div class="sub"><span>Dùng cho mục tiêu <b>${money(goalPool(list))}</b></span></div></section>
-    <div class="row triple"><button class="btn primary" data-act="addSaving" data-v="from">Bỏ vào</button><button class="btn" data-act="addSaving" data-v="have">Có sẵn</button><button class="btn" data-act="addSaving" data-v="out">Rút ra</button></div>`;
-  if (!S.savings.length) h += empty('sv_gold', '<b>Bỏ vào</b>: lấy từ tiền đang sử dụng. <b>Có sẵn</b>: vàng, tiền bạn đã giữ từ trước hoặc được tặng.');
+    <div class="actions">
+      <button class="act main-act" data-act="addSaving" data-v="from"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Thêm tiền tích góp</button>
+      ${S.savings.length ? '<button class="act" data-act="addSaving" data-v="out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>Rút ra</button>' : ''}
+    </div>`;
+  if (!S.savings.length) h += empty('sv_gold', 'Bấm <b>Thêm tiền tích góp</b> để cất từ tiền đang sử dụng, hoặc ghi vàng, tiền bạn đã giữ từ trước.');
   const kinds = Object.keys(SAVE_KINDS).filter(k => S.savings.some(e => e.kind === k));
   if (kinds.length) {
     h += '<section class="card"><div class="head"><h3>Đang có</h3><span>Dùng cho mục tiêu</span></div>' + kinds.map(k => {
@@ -1035,8 +1038,9 @@ function savingModal(e, mode = 'from', kind = 'cash') {
   const unit0 = v.qty >= 10 ? 10 : 1;
   const others = () => S.savings.filter(x => x !== e && x.date <= today());
   let paidTouched = !isNew;
-  openModal(isNew ? 'Tích góp' : 'Sửa khoản tích góp',
-    `<div class="field"><div class="seg">${[['from', 'Bỏ vào'], ['have', 'Có sẵn'], ['out', 'Rút ra']].map(([m, l]) => `<button type="button" data-mode="${m}">${l}</button>`).join('')}</div><div class="hint" id="modeHint"></div></div>
+  const taking = mode === 'out';
+  openModal(!isNew ? 'Sửa khoản tích góp' : taking ? 'Rút tiền tích góp' : 'Thêm tiền tích góp',
+    `<div class="field">${taking ? '' : `<label>Tiền này ở đâu ra?</label><div class="seg">${[['from', 'Lấy từ tiền đang dùng'], ['have', 'Đã có sẵn']].map(([m, l]) => `<button type="button" data-mode="${m}">${l}</button>`).join('')}</div>`}<div class="hint" id="modeHint"></div></div>
      <div class="field"><div class="chips">${Object.entries(SAVE_KINDS).map(([k, l]) => `<button type="button" class="chip" data-kind="${k}">${tile('sv_' + k)}${l}</button>`).join('')}</div></div>
      <div id="moneyBox">${amountField('Số tiền', v.amount)}</div>
      <div id="goldBox">` +
@@ -1239,7 +1243,7 @@ const actions = {
   addGoal: () => goalModal(null),
   editGoal: el => goalModal(S.goals.find(g => g.id === el.dataset.id)),
   goSave: () => goTab('save'),
-  addSaving: el => { savingModal(null, el.dataset.v, el.dataset.v === 'have' ? 'gold' : 'cash'); if (el.dataset.v === 'have') refreshGold(); },
+  addSaving: el => savingModal(null, el.dataset.v, 'cash'),
   editSaving: el => { const e = S.savings.find(x => x.id === el.dataset.id); if (e) savingModal(e); },
   addPlan: () => planModal(null),
   editPlan: el => planModal(S.plans.find(p => p.id === el.dataset.id)),

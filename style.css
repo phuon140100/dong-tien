@@ -264,3 +264,9 @@ main.enter .progress div{animation:fill 1s var(--spring) .2s backwards}
 .switch:checked::after{transform:translateX(19px)}
 #goldBox[hidden],#moneyBox[hidden],#paidBox[hidden]{display:none}
 .gold-est{margin:-6px 0 12px 4px}
+
+/* nút thao tác ở tab Tích góp: tách rời để không giống thanh chọn tab */
+.actions{display:flex;gap:10px;margin-bottom:16px}
+.act{display:flex;align-items:center;justify-content:center;gap:8px;border:1.5px solid var(--brand);background:transparent;color:var(--brand);border-radius:16px;padding:14px 18px;font-weight:650;font-size:15.5px}
+.act svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.main-act{flex:1;background:var(--brand);color:var(--on-brand);box-shadow:0 6px 16px rgba(15,118,110,.28)}

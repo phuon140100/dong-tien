@@ -1,5 +1,5 @@
 // Service worker: lưu toàn bộ app vào bộ nhớ đệm để chạy offline.
-const CACHE = 'dongtien-v9';
+const CACHE = 'dongtien-v10';
 const FILES = [
   './', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'
