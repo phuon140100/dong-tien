@@ -35,7 +35,7 @@ const GOAL_ICONS = ['🏍️', '🚗', '📱', '💻', '🏠', '✈️', '💍',
 
 // ====================== LƯU TRỮ ======================
 // Mỗi lần sửa app: tăng số này (và CACHE trong sw.js) để chủ app biết điện thoại đã nhận bản mới.
-const APP_VERSION = '6', APP_DATE = '28/11/2026';
+const APP_VERSION = '7', APP_DATE = '28/11/2026';
 const KEY = 'dongtien.v1';
 const blank = () => ({ version: 1, opening: 0, hasOpening: false, anchor: null, tx: [], recurring: [], budgets: {}, goals: [], lastBackup: null, demo: false });
 
@@ -707,7 +707,7 @@ function renderSettings() {
     <div class="row">${!S.tx.length ? '<button class="btn" data-act="demo">Nạp dữ liệu mẫu</button>' : ''}<button class="btn danger" data-act="wipe">Xóa toàn bộ</button></div>
     <input type="file" id="importFile" accept=".json,application/json" hidden></section>
   <section class="card"><h3>Cài lên điện thoại</h3><p class="muted small"><b>Android (Chrome):</b> menu ⋮ → “Cài đặt ứng dụng”.<br><b>iPhone (Safari):</b> Chia sẻ → “Thêm vào MH chính”.</p>${installEvt ? '<button class="btn primary" data-act="install">Cài đặt ngay</button>' : ''}</section>
-  <section class="card"><div class="between"><h3>Phiên bản</h3><b id="appVersion">${APP_VERSION}</b></div><p class="muted small">Cập nhật ngày ${APP_DATE}</p></section>`;
+  <section class="card"><div class="between"><h3>Phiên bản</h3><b id="appVersion">${APP_VERSION}</b></div><p class="muted small">Cập nhật ngày ${APP_DATE}. App tự cập nhật khi mở lúc có mạng.</p><button class="btn" data-act="update">Kiểm tra cập nhật</button></section>`;
 }
 
 const TITLES = { home: 'Tổng quan', tx: 'Thu chi', goals: 'Mục tiêu', settings: 'Cài đặt' };
@@ -1036,6 +1036,7 @@ const actions = {
   export: exportJson,
   csv: exportCsv,
   import: () => $('#importFile').click(),
+  update: checkUpdate,
   install: async () => { if (installEvt) { installEvt.prompt(); await installEvt.userChoice; installEvt = null; render(); } }
 };
 
@@ -1069,5 +1070,33 @@ window.addEventListener('storage', e => { if (e.key === KEY) { S = load(); rende
 
 applyTheme();
 render();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+// ====================== TỰ CẬP NHẬT ======================
+// Mỗi lần mở lại app thì hỏi máy chủ; có bản mới (sw.js đổi) thì tự tải lại. Số liệu không bị đụng đến.
+let swReg = null;
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller; // lần cài đầu thì không tải lại
+  let reloading = false;
+  const applyUpdate = () => {
+    // đang nhập dở thì đợi xong mới tải lại
+    if (!modalBg.hidden || (document.activeElement && document.activeElement.matches('input, select, textarea'))) return setTimeout(applyUpdate, 1000);
+    location.reload();
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    reloading = true; applyUpdate();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { swReg = r; r.update().catch(() => {}); }).catch(() => {});
+  const check = () => { if (swReg && !document.hidden) swReg.update().catch(() => {}); };
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('online', check);
+}
+async function checkUpdate() {
+  if (!swReg) return toast('Trình duyệt này không tự cập nhật được');
+  toast('Đang kiểm tra…');
+  try {
+    await swReg.update();
+    if (!swReg.installing && !swReg.waiting) setTimeout(() => toast('Đang là bản mới nhất'), 600);
+    else toast('Có bản mới, đang tải…');
+  } catch (e) { toast('Không có mạng, thử lại sau'); }
+}
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
