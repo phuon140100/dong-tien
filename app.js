@@ -42,7 +42,7 @@ const GOLD_TYPES = { SJL1L10: 'Vàng miếng SJC', SJ9999: 'Nhẫn trơn SJC', P
 
 // ====================== LƯU TRỮ ======================
 // Mỗi lần sửa app: tăng số này (và CACHE trong sw.js) để chủ app biết điện thoại đã nhận bản mới.
-const APP_VERSION = '11', APP_DATE = '29/11/2026';
+const APP_VERSION = '12', APP_DATE = '29/11/2026';
 const KEY = 'dongtien.v1';
 const blank = () => ({ version: 1, opening: 0, hasOpening: false, anchor: null, tx: [], savings: [], plans: [], goalKinds: { cash: true, bank: true, gold: false, other: true }, recurring: [], budgets: {}, goals: [], lastBackup: null, demo: false });
 
@@ -844,7 +844,7 @@ function renderSettings() {
     <div class="row">${!S.tx.length ? '<button class="btn" data-act="demo">Nạp dữ liệu mẫu</button>' : ''}<button class="btn danger" data-act="wipe">Xóa toàn bộ</button></div>
     <input type="file" id="importFile" accept=".json,application/json" hidden></section>
   <section class="card"><h3>Cài lên điện thoại</h3><p class="muted small"><b>Android (Chrome):</b> menu ⋮ → “Cài đặt ứng dụng”.<br><b>iPhone (Safari):</b> Chia sẻ → “Thêm vào MH chính”.</p>${installEvt ? '<button class="btn primary" data-act="install">Cài đặt ngay</button>' : ''}</section>
-  <section class="card"><div class="between"><h3>Phiên bản</h3><b id="appVersion">${APP_VERSION}</b></div><p class="muted small">Cập nhật ngày ${APP_DATE}. App tự cập nhật khi mở lúc có mạng.</p><button class="btn" data-act="update">Kiểm tra cập nhật</button></section>`;
+  <section class="card"><div class="between"><h3>Phiên bản</h3><b id="appVersion">${APP_VERSION}</b></div><p class="muted small">Cập nhật ngày ${APP_DATE}. App tự cập nhật khi mở lúc có mạng.</p><p class="small">Dùng không mạng: <b id="offlineState">đang kiểm tra…</b></p><button class="btn" data-act="update">Kiểm tra cập nhật</button></section>`;
 }
 
 const TITLES = { home: 'Tổng quan', tx: 'Thu chi', save: 'Tích góp', goals: 'Mục tiêu', settings: 'Cài đặt' };
@@ -857,6 +857,7 @@ function render() {
   $('#pageTitle').textContent = TITLES[tab];
   view.innerHTML = { home: renderHome, tx: renderTx, save: renderSave, goals: renderGoals, settings: renderSettings }[tab]();
   open.forEach(k => { const d = view.querySelector(`details[data-keep="${k}"]`); if (d) d.open = true; });
+  if (tab === 'settings') showOfflineState();
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   view.classList.remove('enter');
   if (animating) {
@@ -864,6 +865,13 @@ function render() {
     view.classList.add('enter');
     if (tab === 'home') countUp(view.querySelector('#balance'), balanceNow() + savingsTotal());
   } else { cancelAnimationFrame(countFrame); clearTimeout(countTimer); }
+}
+// Cho chủ app biết máy đã lưu đủ file để mở khi không có mạng hay chưa.
+async function showOfflineState() {
+  let ready = false;
+  try { ready = 'serviceWorker' in navigator && !!navigator.serviceWorker.controller && !!(await caches.match('./app.js')) && !!(await caches.match('./index.html')); } catch (e) { /* không hỗ trợ */ }
+  const el = document.querySelector('#offlineState');
+  if (el) el.textContent = ready ? 'Sẵn sàng' : 'Chưa sẵn sàng, mở lại khi có mạng';
 }
 function commit(msg) { save(); render(); if (msg) toast(msg); }
 
